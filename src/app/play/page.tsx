@@ -2464,7 +2464,7 @@ function PlayPageClient() {
         return saved;
       }
     }
-    return 'fast';
+    return 'full';
   });
 
   // 优选偏好：综合判定(balanced) / 分辨率优先(resolution) / 网速优先(speed)
@@ -2475,7 +2475,7 @@ function PlayPageClient() {
         return saved;
       }
     }
-    return 'balanced';
+    return 'resolution';
   });
 
   // 保存优选时的测速结果，避免EpisodeSelector重复测速
@@ -3908,15 +3908,15 @@ function PlayPageClient() {
   ): number => {
     let score = 0;
 
-    // 根据优选偏好确定各维度权重（三项相加恒为 1，保证基础分维持 0-100 量级，
-    // 权重加分的相对影响在不同偏好下保持一致）
+    // 根据优选偏好确定各维度权重；分辨率优先模式下使用严格分层权重，
+    // 确保高画质可用源绝对优先，同画质档位下再按加载速度与延迟择优
     const dimensionWeights = (() => {
       switch (preferMode) {
-        case 'resolution': // 分辨率优先
-          return { quality: 0.6, speed: 0.25, ping: 0.15 };
+        case 'resolution': // 分辨率优先（严格分层：原生/4K > 2K > 1080p > 720p > 更低）
+          return { quality: 100, speed: 0.6, ping: 0.4 };
         case 'speed': // 网速优先（下载速度 + 延迟）
           return { quality: 0.15, speed: 0.55, ping: 0.3 };
-        default: // balanced 综合判定（当前模式）
+        default: // balanced 综合判定
           return { quality: 0.4, speed: 0.4, ping: 0.2 };
       }
     })();
@@ -3924,18 +3924,20 @@ function PlayPageClient() {
     // 分辨率评分
     const qualityScore = (() => {
       switch (testResult.quality) {
+        case '原生画质':
+          return 110;
         case '4K':
           return 100;
         case '2K':
           return 85;
         case '1080p':
-          return 75;
+          return 70;
         case '720p':
-          return 60;
+          return 50;
         case '480p':
-          return 40;
+          return 30;
         case 'SD':
-          return 20;
+          return 15;
         default:
           return 0;
       }

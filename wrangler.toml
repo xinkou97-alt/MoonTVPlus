@@ -1,8 +1,14 @@
-name = "moontv-plus"
+name = "my-cinema"
 compatibility_date = "2024-09-23"
 compatibility_flags = ["nodejs_compat"]
 main = "./cloudflare-worker.ts"
 minify = true
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
 
 # 静态资源配置
 # Cloudflare Workers Assets 用于服务静态文件
@@ -13,7 +19,7 @@ binding = "ASSETS"
 # D1 数据库绑定
 [[d1_databases]]
 binding = "DB"
-database_name = "moontvplus"
+database_name = "my-cinema-db"
 database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
 
 # 观影室的 Durable Object。

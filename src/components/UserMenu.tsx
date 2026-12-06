@@ -174,10 +174,10 @@ export const UserMenu: React.FC = () => {
   const [liveAutoSpeedTest, setLiveAutoSpeedTest] = useState(false);
   const [doubanProxyUrl, setDoubanProxyUrl] = useState('');
   const [enableOptimization, setEnableOptimization] = useState(true);
-  const [preferStrategy, setPreferStrategy] = useState<'fast' | 'full'>('fast');
+  const [preferStrategy, setPreferStrategy] = useState<'fast' | 'full'>('full');
   const [preferMode, setPreferMode] = useState<
     'balanced' | 'resolution' | 'speed'
-  >('balanced'); // 优选偏好：综合判定/分辨率优先/网速优先
+  >('resolution'); // 优选偏好：综合判定/分辨率优先/网速优先
   const [speedTestTimeout, setSpeedTestTimeout] = useState(6000); // 测速超时时间（毫秒）
   const [fluidSearch, setFluidSearch] = useState(true);
   const [tmdbBackdropDisabled, setTmdbBackdropDisabled] = useState(false);
@@ -2296,8 +2296,8 @@ export const UserMenu: React.FC = () => {
       localStorage.setItem(SAVE_LIVE_PLAY_RECORDS_KEY, 'false');
       localStorage.setItem(LIVE_AUTO_SPEED_TEST_KEY, 'false');
       localStorage.setItem('enableOptimization', JSON.stringify(true));
-      localStorage.setItem('preferStrategy', 'fast');
-      localStorage.setItem('preferMode', 'balanced');
+      localStorage.setItem('preferStrategy', 'full');
+      localStorage.setItem('preferMode', 'resolution');
       localStorage.setItem('fluidSearch', JSON.stringify(defaultFluidSearch));
       localStorage.setItem('liveDirectConnect', JSON.stringify(false));
       localStorage.setItem('tmdb_backdrop_disabled', 'false');

@@ -1775,14 +1775,35 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
                     if (aIsCurrent && !bIsCurrent) return -1;
                     if (!aIsCurrent && bIsCurrent) return 1;
 
-                    // 如果初始测速已完成，按网速排序（快的在前）
+                    // 如果初始测速已完成，严格按画质档位优先排序，同画质下再按网速排序
                     if (initialTestingCompleted) {
                       const aKey = getSourceInfoKey(a);
                       const bKey = getSourceInfoKey(b);
                       const aInfo = videoInfoMap.get(aKey);
                       const bInfo = videoInfoMap.get(bKey);
 
-                      // 失败 / 不支持测速按 0 算：排在成功且有速度的后面，但不至于沉到未测的后面
+                      const qualityRankMap: Record<string, number> = {
+                        原生画质: 7,
+                        '4K': 6,
+                        '2K': 5,
+                        '1080p': 4,
+                        '720p': 3,
+                        '480p': 2,
+                        SD: 1,
+                      };
+                      const qualityRankOf = (info: typeof aInfo) => {
+                        if (!info) return -2;
+                        if (info.hasError || info.unsupported) return -1;
+                        return qualityRankMap[info.quality] ?? 0;
+                      };
+
+                      const aQuality = qualityRankOf(aInfo);
+                      const bQuality = qualityRankOf(bInfo);
+                      if (aQuality !== bQuality) {
+                        return bQuality - aQuality;
+                      }
+
+                      // 同画质档位下：失败 / 不支持测速按 0 算，其余按网速降序
                       const speedOf = (info: typeof aInfo) =>
                         info
                           ? info.hasError || info.unsupported
@@ -1792,7 +1813,6 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
                       const aSpeed = speedOf(aInfo);
                       const bSpeed = speedOf(bInfo);
 
-                      // 速度快的排在前面（降序）
                       return bSpeed - aSpeed;
                     }
 
