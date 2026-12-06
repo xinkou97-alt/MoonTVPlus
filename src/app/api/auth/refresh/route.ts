@@ -1,7 +1,11 @@
 /* eslint-disable no-console */
 import { NextRequest, NextResponse } from 'next/server';
 
-import { getAuthInfoFromCookie, parseAuthInfo } from '@/lib/auth';
+import {
+  getAuthInfoFromCookie,
+  isAuthDisabled,
+  parseAuthInfo,
+} from '@/lib/auth';
 import { db } from '@/lib/db';
 import { refreshAccessToken } from '@/lib/middleware-auth';
 import { TOKEN_CONFIG } from '@/lib/refresh-token';
@@ -32,6 +36,10 @@ function buildRefreshResponse(authToken?: string | null) {
 }
 
 export async function POST(request: NextRequest) {
+  if (isAuthDisabled()) {
+    return NextResponse.json({ ok: true });
+  }
+
   const authInfo = getAuthInfoFromCookie(request);
 
   if (!authInfo) {

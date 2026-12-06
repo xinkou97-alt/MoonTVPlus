@@ -126,6 +126,11 @@ function LoginPageClient() {
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const runtimeConfig = (window as any).RUNTIME_CONFIG;
+      if (runtimeConfig?.DISABLE_AUTH === true) {
+        const redirect = searchParams.get('redirect') || '/';
+        router.replace(redirect.startsWith('/') ? redirect : '/');
+        return;
+      }
       const storageType = runtimeConfig?.STORAGE_TYPE;
       const shouldAsk = storageType && storageType !== 'localstorage';
       setShouldAskUsername(shouldAsk);

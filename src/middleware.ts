@@ -3,7 +3,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { isAccessTokenInvalidated } from '@/lib/access-token-invalidation';
-import { getAuthInfoFromCookie } from '@/lib/auth';
+import {
+  getAuthInfoFromCookie,
+  getPersonalOwnerAuthInfo,
+  isAuthDisabled,
+} from '@/lib/auth';
 import { TOKEN_CONFIG } from '@/lib/refresh-token';
 import { isTVModeEnabled, resolveLoginPath } from '@/lib/tv-mode';
 
@@ -17,6 +21,34 @@ export async function middleware(request: NextRequest) {
   // 跳过不需要认证的路径
   if (shouldSkipAuth(pathname)) {
     return NextResponse.next();
+  }
+
+  if (isAuthDisabled()) {
+    const response = NextResponse.next();
+    if (!pathname.startsWith('/api')) {
+      const rawCookie = request.cookies.get('auth')?.value;
+      let hasNoAuthCookie = false;
+      if (rawCookie) {
+        try {
+          const parsed = JSON.parse(decodeURIComponent(rawCookie));
+          hasNoAuthCookie = parsed?.noAuth === true;
+        } catch {}
+      }
+      if (!hasNoAuthCookie) {
+        const ownerInfo = {
+          ...getPersonalOwnerAuthInfo(),
+          timestamp: Date.now(),
+        };
+        response.cookies.set('auth', encodeURIComponent(JSON.stringify(ownerInfo)), {
+          path: '/',
+          maxAge: 60 * 60 * 24 * 30,
+          sameSite: 'lax',
+          httpOnly: false,
+          secure: request.nextUrl.protocol === 'https:',
+        });
+      }
+    }
+    return response;
   }
 
   const storageType = process.env.NEXT_PUBLIC_STORAGE_TYPE || 'localstorage';

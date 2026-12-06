@@ -20,8 +20,12 @@ import { isLoginPathname, resolveLoginPath } from '@/lib/tv-mode';
  */
 export function TokenRefreshManager() {
   useEffect(() => {
-    // localStorage 模式不需要刷新
-    const storageType = (window as any).RUNTIME_CONFIG?.STORAGE_TYPE || 'localstorage';
+    // 单人免密模式或 localStorage 模式不需要刷新
+    const runtimeConfig = (window as any).RUNTIME_CONFIG;
+    if (runtimeConfig?.DISABLE_AUTH === true) {
+      return;
+    }
+    const storageType = runtimeConfig?.STORAGE_TYPE || 'localstorage';
     if (storageType === 'localstorage') {
       return;
     }

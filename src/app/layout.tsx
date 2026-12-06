@@ -7,7 +7,11 @@ import { cookies } from 'next/headers';
 import './globals.css';
 
 import { resolveAnimeScheduleDataSourceSetting } from '@/lib/anime-schedule-source';
-import { parseAuthInfo } from '@/lib/auth';
+import {
+  getPersonalOwnerAuthInfo,
+  isAuthDisabled,
+  parseAuthInfo,
+} from '@/lib/auth';
 import { getConfig } from '@/lib/config';
 import { getUserFeatureAccess } from '@/lib/permissions';
 import { listEnabledSourceScripts } from '@/lib/source-script';
@@ -169,7 +173,9 @@ export default async function RootLayout({
   }[];
   if (storageType !== 'localstorage') {
     const cookieStore = await cookies();
-    const authInfo = parseAuthInfo(cookieStore.get('auth')?.value);
+    const authInfo = isAuthDisabled()
+      ? getPersonalOwnerAuthInfo()
+      : parseAuthInfo(cookieStore.get('auth')?.value);
     userFeatureAccess = await getUserFeatureAccess(authInfo?.username);
 
     const config = await getConfig();
@@ -317,6 +323,10 @@ export default async function RootLayout({
   const runtimeConfig = {
     STORAGE_TYPE: runtimeStorageType,
     DISPLAY_STORAGE_TYPE: displayStorageType,
+    DISABLE_AUTH: isAuthDisabled(),
+    PERSONAL_USERNAME: isAuthDisabled()
+      ? process.env.USERNAME || 'xinkou'
+      : undefined,
     LOCAL_SETTINGS_SYNC_MODE: localSettingsSyncMode,
     DOUBAN_PROXY_TYPE: doubanProxyType,
     DOUBAN_PROXY: doubanProxy,

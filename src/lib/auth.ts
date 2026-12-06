@@ -11,7 +11,20 @@ export type AuthInfo = {
   tokenId?: string;
   refreshToken?: string;
   refreshExpires?: number;
+  noAuth?: boolean;
 };
+
+export function isAuthDisabled(): boolean {
+  return process.env.DISABLE_AUTH === 'true';
+}
+
+export function getPersonalOwnerAuthInfo(): AuthInfo {
+  return {
+    username: process.env.USERNAME || 'xinkou',
+    role: 'owner',
+    noAuth: true,
+  };
+}
 
 function getAuthTokenFromHeader(value: string): string {
   const trimmed = value.trim();
@@ -62,6 +75,10 @@ export function parseAuthInfo(value?: string | null): AuthInfo | null {
 
 // 从cookie获取认证信息 (服务端使用)
 export function getAuthInfoFromCookie(request: NextRequest): AuthInfo | null {
+  if (isAuthDisabled()) {
+    return getPersonalOwnerAuthInfo();
+  }
+
   const authHeader = request.headers.get('authorization');
   if (authHeader) {
     const headerValue = getAuthTokenFromHeader(authHeader);
@@ -85,6 +102,15 @@ export function getAuthInfoFromCookie(request: NextRequest): AuthInfo | null {
 export function getAuthInfoFromBrowserCookie(): AuthInfo | null {
   if (typeof window === 'undefined') {
     return null;
+  }
+
+  const runtimeConfig = (window as { RUNTIME_CONFIG?: { DISABLE_AUTH?: boolean; PERSONAL_USERNAME?: string } }).RUNTIME_CONFIG;
+  if (runtimeConfig?.DISABLE_AUTH === true) {
+    return {
+      username: runtimeConfig.PERSONAL_USERNAME || 'xinkou',
+      role: 'owner',
+      noAuth: true,
+    };
   }
 
   try {

@@ -46,3 +46,5 @@ NODE_ENV = "production"
 BUILD_TARGET = "cloudflare"
 # cron 路由等任务真正结束再返回（CF 上不需要 Vercel 那套"先返回 202 再后台跑"）
 CRON_WAIT_FOR_COMPLETION = "true"
+# 单人免密直进开关（以后想恢复多账号密码登录，改为 "false" 重部署即可）
+DISABLE_AUTH = "true"
