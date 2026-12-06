@@ -235,7 +235,7 @@ export const UserMenu: React.FC = () => {
     useState(false);
   const [searchTraditionalToSimplified, setSearchTraditionalToSimplified] =
     useState(false);
-  const [exactSearch, setExactSearch] = useState(true);
+  const [exactSearch, setExactSearch] = useState(false);
   const [maxConcurrentDownloads, setMaxConcurrentDownloads] = useState(6);
   const [downloadThreadsPerTask, setDownloadThreadsPerTask] = useState(6);
   const [downloadSegmentTimeout, setDownloadSegmentTimeout] = useState(30000);
@@ -2290,6 +2290,7 @@ export const UserMenu: React.FC = () => {
     setHomeModules(defaultHomeModules);
     setDanmakuTraditionalToSimplified(false);
     setSearchTraditionalToSimplified(false);
+    setExactSearch(false);
 
     if (typeof window !== 'undefined') {
       localStorage.setItem('defaultAggregateSearch', JSON.stringify(true));
@@ -2333,6 +2334,7 @@ export const UserMenu: React.FC = () => {
       localStorage.setItem('homeModules', JSON.stringify(defaultHomeModules));
       localStorage.setItem('danmakuTraditionalToSimplified', 'false');
       localStorage.setItem('searchTraditionalToSimplified', 'false');
+      localStorage.setItem('exactSearch', 'false');
       window.dispatchEvent(new CustomEvent('homeModulesUpdated'));
     }
   };

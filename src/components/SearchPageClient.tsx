@@ -138,8 +138,8 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
   const [forceRefresh, setForceRefresh] = useState(false);
   // 是否使用了缓存结果
   const [isFromCache, setIsFromCache] = useState(false);
-  // 精确搜索开关
-  const [exactSearch, setExactSearch] = useState(true);
+  // 精确搜索开关（默认关闭，支持容错模糊匹配与智能排序）
+  const [exactSearch, setExactSearch] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [privateLibraryOnly, setPrivateLibraryOnly] = useState(false);
   const [privateLibraryOnlyReady, setPrivateLibraryOnlyReady] = useState(false);
@@ -443,12 +443,33 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
     return normalizedTitle.includes(normalizedQuery);
   };
 
+  const getQueryRelevanceScore = (title: string, query: string): number => {
+    const normTitle = normalizeTitle(title).toLowerCase();
+    const normQuery = normalizeTitle(query).toLowerCase();
+    if (!normQuery || !normTitle) return 0;
+    if (normTitle === normQuery) return 10000;
+    if (normTitle.includes(normQuery)) {
+      return 5000 - Math.min(2000, normTitle.length - normQuery.length);
+    }
+    if (normQuery.includes(normTitle)) {
+      return 4000 + normTitle.length;
+    }
+    let hits = 0;
+    const uniqueChars = Array.from(new Set(normQuery.split('')));
+    for (const ch of uniqueChars) {
+      if (normTitle.includes(ch)) hits += 1;
+    }
+    return Math.round((hits / normQuery.length) * 1000) + hits * 10;
+  };
+
   const allExactSearchResults = useMemo(() => {
     if (!exactSearch) return searchResults;
 
-    return searchResults.filter((item) =>
+    const filtered = searchResults.filter((item) =>
       titleContainsQuery(item.title, submittedSearchQuery)
     );
+    // 精确过滤为 0 条时自动兜底展示相近结果，避免白屏 0 组
+    return filtered.length > 0 ? filtered : searchResults;
   }, [searchResults, submittedSearchQuery, exactSearch]);
 
   // 聚合后的结果（按标题和年份分组）
@@ -513,11 +534,19 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
       }
     });
 
-    // 按出现顺序返回聚合结果
-    return keyOrder.map(
+    // 按相关度（精确命中 > 包含 > 高重合 > 同组源数量）排序返回聚合结果
+    const entries = keyOrder.map(
       (key) => [key, finalMap.get(key)!] as [string, SearchResult[]]
     );
-  }, [allExactSearchResults]);
+    if (!submittedSearchQuery.trim()) return entries;
+    return entries.sort((a, b) => {
+      const scoreDiff =
+        getQueryRelevanceScore(b[1][0]?.title || '', submittedSearchQuery) -
+        getQueryRelevanceScore(a[1][0]?.title || '', submittedSearchQuery);
+      if (scoreDiff !== 0) return scoreDiff;
+      return b[1].length - a[1].length;
+    });
+  }, [allExactSearchResults, submittedSearchQuery]);
 
   // 当聚合结果变化时，如果某个聚合已存在，则调用其卡片 ref 的 set 方法增量更新
   useEffect(() => {
@@ -550,11 +579,13 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
 
   // 构建筛选选项
   const filterOptions = useMemo(() => {
-    const exactSearchFiltered = exactSearch
-      ? searchResults.filter((item) =>
-          titleContainsQuery(item.title, currentQueryRef.current)
-        )
-      : searchResults;
+    const exactSearchFiltered = (() => {
+      if (!exactSearch) return searchResults;
+      const filtered = searchResults.filter((item) =>
+        titleContainsQuery(item.title, currentQueryRef.current)
+      );
+      return filtered.length > 0 ? filtered : searchResults;
+    })();
 
     const buildSourceOptions = (
       sourceEntries: Array<{ source: string; source_name: string }>
