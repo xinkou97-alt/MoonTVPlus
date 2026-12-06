@@ -303,6 +303,62 @@ function printLinePreferenceLog(event: string, data: Record<string, unknown>) {
   console.log(`[线路优选] ${event} ${JSON.stringify(data)}`);
 }
 
+function formatResolutionTier(width: number, height: number): string {
+  const longSide = Math.max(width || 0, height || 0);
+  if (longSide >= 3840) return '4K';
+  if (longSide >= 2560) return '2K';
+  if (longSide >= 1920) return '1080p';
+  if (longSide >= 1280) return '720p';
+  if (longSide >= 854) return '480p';
+  if (longSide > 0) return 'SD';
+  return '';
+}
+
+function getQualityTierRank(quality?: string): number {
+  switch (quality) {
+    case '原生画质':
+      return 7;
+    case '4K':
+      return 6;
+    case '2K':
+      return 5;
+    case '1080p':
+      return 4;
+    case '720p':
+      return 3;
+    case '480p':
+      return 2;
+    case 'SD':
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+function parseQualitySpeedKbps(speedStr?: string): number {
+  if (!speedStr || speedStr === '未知' || speedStr === '测量中...') return -1;
+  if (speedStr === '直连' || speedStr === '本地原画') return 999999;
+  const match = speedStr.match(/^([\d.]+)\s*(KB\/s|MB\/s)$/i);
+  if (!match) return -1;
+  const value = parseFloat(match[1]);
+  return match[2].toUpperCase() === 'MB/S' ? value * 1024 : value;
+}
+
+function buildQualityBadgeHtml(label: string): string {
+  const isUltra =
+    label.includes('4K') ||
+    label.includes('2K') ||
+    label.includes('原生') ||
+    label.includes('本地');
+  const isHigh = label.includes('1080') || label.includes('720');
+  const style = isUltra
+    ? 'background:linear-gradient(135deg,#9333ea,#d97706);color:#fff;border:1px solid rgba(255,255,255,0.35);'
+    : isHigh
+      ? 'background:rgba(16,185,129,0.92);color:#fff;border:1px solid rgba(255,255,255,0.28);'
+      : 'background:rgba(255,255,255,0.16);color:#fff;border:1px solid rgba(255,255,255,0.25);';
+  return `<span style="display:inline-flex;align-items:center;padding:2px 8px;border-radius:9999px;font-size:12px;font-weight:600;line-height:1.3;${style}">${label}</span>`;
+}
+
 function PlayPageClient() {
   const LOCAL_TRANSCODER_BASE_URL = 'http://localhost:19080';
   const router = useRouter();
@@ -2490,6 +2546,54 @@ function PlayPageClient() {
     pingTime: number;
     bitrate: string;
   } | null>(null);
+  const [detectedQuality, setDetectedQuality] = useState<string>('');
+  const [detectedResolutionText, setDetectedResolutionText] = useState<string>('');
+  const [localManualVideoName, setLocalManualVideoName] = useState<string | null>(null);
+  const localManualBlobUrlRef = useRef<string | null>(null);
+  const localFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleLocalFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (localManualBlobUrlRef.current) {
+      URL.revokeObjectURL(localManualBlobUrlRef.current);
+    }
+    const blobUrl = URL.createObjectURL(file);
+    localManualBlobUrlRef.current = blobUrl;
+    setLocalManualVideoName(file.name);
+    setDetectedQuality('');
+    setDetectedResolutionText('');
+    setVideoError(null);
+    if (artPlayerRef.current) {
+      try {
+        const videoEl = artPlayerRef.current.video as any;
+        if (videoEl?.hls) {
+          videoEl.hls.destroy();
+          delete videoEl.hls;
+        }
+        await artPlayerRef.current.switchUrl(blobUrl);
+        artPlayerRef.current.play().catch(() => {});
+      } catch {
+        setVideoUrl(blobUrl);
+      }
+    } else {
+      setVideoUrl(blobUrl);
+    }
+    setToast({
+      message: `正在站内原生播放本地文件：${file.name}`,
+      type: 'success',
+      onClose: () => setToast(null),
+    });
+  };
+
+  useEffect(() => {
+    setDetectedQuality('');
+    setDetectedResolutionText('');
+    if (videoUrl !== localManualBlobUrlRef.current) {
+      setLocalManualVideoName(null);
+    }
+  }, [videoUrl]);
 
   // 折叠状态（仅在 lg 及以上屏幕有效）
   const [isEpisodeSelectorCollapsed, setIsEpisodeSelectorCollapsed] =
@@ -8490,10 +8594,10 @@ function PlayPageClient() {
               // 每次创建HLS实例时，都读取最新的blockAdEnabled状态
               const shouldUseCustomLoader = blockAdEnabledRef.current;
 
-              // 从localStorage读取缓冲策略
+              // 从localStorage读取缓冲策略（默认开启 ultra 超级缓冲，实现边下边看）
               const bufferStrategy = typeof window !== 'undefined'
-                ? localStorage.getItem('bufferStrategy') || 'medium'
-                : 'medium';
+                ? localStorage.getItem('bufferStrategy') || 'ultra'
+                : 'ultra';
 
               // 根据缓冲策略配置不同的缓冲参数
               const getBufferConfig = (strategy: string) => {
@@ -9254,6 +9358,98 @@ function PlayPageClient() {
           // 控制栏配置
           controls: [
             {
+              name: 'quality-switcher',
+              position: 'right',
+              index: 5,
+              html: buildQualityBadgeHtml(
+                localManualVideoName
+                  ? `本地·${detectedQuality || '原画'}`
+                  : detectedQuality || currentSourceVideoInfo?.quality || '画质'
+              ),
+              tooltip: localManualVideoName
+                ? `正在站内播放本地文件：${localManualVideoName}`
+                : '当前画质 / 点击切换清晰度或高清线路',
+              selector: [
+                ...(videoQualities.length > 1
+                  ? videoQualities.map((q, index) => ({
+                      default: index === 0,
+                      kind: 'hls-quality',
+                      url: q.url,
+                      html: `🎬 ${q.name}`,
+                    }))
+                  : []),
+                ...([...availableSources]
+                  .sort((a, b) => {
+                    const aInfo = precomputedVideoInfo.get(`${a.source}-${a.id}`);
+                    const bInfo = precomputedVideoInfo.get(`${b.source}-${b.id}`);
+                    const qDiff =
+                      getQualityTierRank(bInfo?.quality) -
+                      getQualityTierRank(aInfo?.quality);
+                    if (qDiff !== 0) return qDiff;
+                    return (
+                      parseQualitySpeedKbps(bInfo?.loadSpeed) -
+                      parseQualitySpeedKbps(aInfo?.loadSpeed)
+                    );
+                  })
+                  .slice(0, 15)
+                  .map((src) => {
+                    const info = precomputedVideoInfo.get(`${src.source}-${src.id}`);
+                    const isCurrent =
+                      src.source === currentSource && src.id === currentId;
+                    const qText =
+                      info?.quality && info.quality !== '未知'
+                        ? `[${info.quality}] `
+                        : '';
+                    const speedText =
+                      info?.loadSpeed && info.loadSpeed !== '未知'
+                        ? ` (${info.loadSpeed})`
+                        : '';
+                    return {
+                      default: isCurrent,
+                      kind: 'switch-source',
+                      sourceKey: src.source,
+                      sourceId: src.id,
+                      sourceTitle: src.title,
+                      html: `${qText}${src.source_name || src.source}${speedText}${isCurrent ? ' ✓' : ''}`,
+                    };
+                  })),
+                ...(videoQualities.length <= 1 && availableSources.length === 0
+                  ? [
+                      {
+                        default: true,
+                        kind: 'info',
+                        html: detectedResolutionText
+                          ? `当前画面：${detectedResolutionText} (${detectedQuality || '原画'})`
+                          : '当前为单线路原画流',
+                      },
+                    ]
+                  : []),
+              ],
+              onSelect: (item: any) => {
+                if (item.kind === 'hls-quality' && item.url) {
+                  artPlayerRef.current?.switchQuality?.(item.url);
+                } else if (item.kind === 'switch-source') {
+                  if (playSync.shouldDisableControls) {
+                    if (artPlayerRef.current) {
+                      artPlayerRef.current.notice.show = '房员无法切换线路，请等待房主操作';
+                    }
+                    return;
+                  }
+                  if (
+                    item.sourceKey &&
+                    item.sourceId &&
+                    (item.sourceKey !== currentSource || item.sourceId !== currentId)
+                  ) {
+                    handleSourceChange(
+                      item.sourceKey,
+                      item.sourceId,
+                      item.sourceTitle || videoTitle
+                    );
+                  }
+                }
+              },
+            },
+            {
               position: 'left',
               index: 40,
               html: `<i class="art-icon flex quick-forward-control"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M3 5v14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="m16 17 5-5-5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 12H9" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></i>`,
@@ -9661,6 +9857,32 @@ function PlayPageClient() {
         });
 
         artPlayerRef.current.on('flip', syncAnime4KCanvasFlip);
+
+        const syncDetectedQuality = () => {
+          const v = artPlayerRef.current?.video;
+          if (!v) return;
+          const w = v.videoWidth || 0;
+          const h = v.videoHeight || 0;
+          const tier = formatResolutionTier(w, h);
+          if (tier) {
+            setDetectedQuality(tier);
+            setDetectedResolutionText(`${w}×${h}`);
+            setCurrentSourceVideoInfo((prev) =>
+              prev
+                ? prev.quality === '未知' || !prev.quality
+                  ? { ...prev, quality: tier }
+                  : prev
+                : {
+                    quality: tier,
+                    loadSpeed: localManualBlobUrlRef.current ? '本地原画' : '直连',
+                    pingTime: 0,
+                    bitrate: '未知',
+                  }
+            );
+          }
+        };
+        artPlayerRef.current.on('video:loadedmetadata', syncDetectedQuality);
+        artPlayerRef.current.on('video:resize', syncDetectedQuality);
 
         // 监听播放器事件
         artPlayerRef.current.on('ready', async () => {
@@ -11146,9 +11368,121 @@ function PlayPageClient() {
     netdiskHlsPlaybackMode,
   ]);
 
+  // 实时同步播放器控制栏画质显示与切换菜单
+  useEffect(() => {
+    if (!playerReady || !artPlayerRef.current?.controls) return;
+    const label = localManualVideoName
+      ? `本地·${detectedQuality || '原画'}`
+      : detectedQuality || currentSourceVideoInfo?.quality || '画质';
+    const selector = [
+      ...(videoQualities.length > 1
+        ? videoQualities.map((q, index) => ({
+            default: index === 0,
+            kind: 'hls-quality',
+            url: q.url,
+            html: `🎬 ${q.name}`,
+          }))
+        : []),
+      ...([...availableSources]
+        .sort((a, b) => {
+          const aInfo = precomputedVideoInfo.get(`${a.source}-${a.id}`);
+          const bInfo = precomputedVideoInfo.get(`${b.source}-${b.id}`);
+          const qDiff =
+            getQualityTierRank(bInfo?.quality) - getQualityTierRank(aInfo?.quality);
+          if (qDiff !== 0) return qDiff;
+          return (
+            parseQualitySpeedKbps(bInfo?.loadSpeed) -
+            parseQualitySpeedKbps(aInfo?.loadSpeed)
+          );
+        })
+        .slice(0, 15)
+        .map((src) => {
+          const info = precomputedVideoInfo.get(`${src.source}-${src.id}`);
+          const isCurrent = src.source === currentSource && src.id === currentId;
+          const qText =
+            info?.quality && info.quality !== '未知' ? `[${info.quality}] ` : '';
+          const speedText =
+            info?.loadSpeed && info.loadSpeed !== '未知'
+              ? ` (${info.loadSpeed})`
+              : '';
+          return {
+            default: isCurrent,
+            kind: 'switch-source',
+            sourceKey: src.source,
+            sourceId: src.id,
+            sourceTitle: src.title,
+            html: `${qText}${src.source_name || src.source}${speedText}${isCurrent ? ' ✓' : ''}`,
+          };
+        })),
+      ...(videoQualities.length <= 1 && availableSources.length === 0
+        ? [
+            {
+              default: true,
+              kind: 'info',
+              html: detectedResolutionText
+                ? `当前画面：${detectedResolutionText} (${detectedQuality || '原画'})`
+                : '当前为单线路原画流',
+            },
+          ]
+        : []),
+    ];
+    try {
+      artPlayerRef.current.controls.update({
+        name: 'quality-switcher',
+        position: 'right',
+        index: 5,
+        html: buildQualityBadgeHtml(label),
+        tooltip: localManualVideoName
+          ? `正在站内播放本地文件：${localManualVideoName}`
+          : '当前画质 / 点击切换清晰度或高清线路',
+        selector,
+        onSelect: (item: any) => {
+          if (item.kind === 'hls-quality' && item.url) {
+            artPlayerRef.current?.switchQuality?.(item.url);
+          } else if (item.kind === 'switch-source') {
+            if (playSync.shouldDisableControls) {
+              if (artPlayerRef.current) {
+                artPlayerRef.current.notice.show = '房员无法切换线路，请等待房主操作';
+              }
+              return;
+            }
+            if (
+              item.sourceKey &&
+              item.sourceId &&
+              (item.sourceKey !== currentSource || item.sourceId !== currentId)
+            ) {
+              handleSourceChange(
+                item.sourceKey,
+                item.sourceId,
+                item.sourceTitle || videoTitle
+              );
+            }
+          }
+        },
+      });
+    } catch {
+      // 播放器销毁过渡期忽略
+    }
+  }, [
+    playerReady,
+    detectedQuality,
+    detectedResolutionText,
+    currentSourceVideoInfo,
+    availableSources,
+    precomputedVideoInfo,
+    videoQualities,
+    currentSource,
+    currentId,
+    localManualVideoName,
+  ]);
+
   // 当组件卸载时清理定时器、Wake Lock 和播放器资源
   useEffect(() => {
     return () => {
+      if (localManualBlobUrlRef.current) {
+        URL.revokeObjectURL(localManualBlobUrlRef.current);
+        localManualBlobUrlRef.current = null;
+      }
       // 清理定时器
       if (saveIntervalRef.current) {
         clearInterval(saveIntervalRef.current);
@@ -11866,14 +12200,14 @@ function PlayPageClient() {
                   <div className='bg-white/50 dark:bg-gray-800/50 backdrop-blur-sm rounded-lg p-2 border border-gray-200/50 dark:border-gray-700/50 w-full lg:w-auto overflow-x-auto'>
                     <div className='flex gap-1.5 flex-nowrap lg:flex-wrap items-center'>
                       <div className='flex gap-1.5 flex-nowrap lg:flex-wrap lg:justify-end lg:flex-1'>
-                        {/* 下载按钮 */}
+                        {/* 下载站内看按钮 */}
                         <button
                           onClick={(e) => {
                             e.preventDefault();
                             setShowDownloadSelector(true);
                           }}
-                          className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-gradient-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-green-400 flex-shrink-0'
-                          title='下载视频'
+                          className='group relative flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-gradient-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer border border-green-400 flex-shrink-0 text-white'
+                          title='多线程下载到本地缓存或文件夹，下载完成后直接在本站秒播'
                         >
                           <svg
                             className='w-4 h-4 flex-shrink-0 text-white'
@@ -11888,8 +12222,42 @@ function PlayPageClient() {
                               d='M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4'
                             />
                           </svg>
-                          <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-white'>
-                            下载
+                          <span className='whitespace-nowrap text-white'>
+                            下载站内看
+                          </span>
+                        </button>
+
+                        {/* 打开本地 4K 文件站内播放 */}
+                        <input
+                          ref={localFileInputRef}
+                          type='file'
+                          accept='video/*,.mkv,.mp4,.webm,.mov,.m4v,.ts'
+                          className='hidden'
+                          onChange={handleLocalFileSelect}
+                        />
+                        <button
+                          onClick={(e) => {
+                            e.preventDefault();
+                            localFileInputRef.current?.click();
+                          }}
+                          className='group relative flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer border border-purple-400 flex-shrink-0 text-white'
+                          title='直接打开电脑/网盘挂载里的本地 4K 原盘文件在播放框里秒播（零上传）'
+                        >
+                          <svg
+                            className='w-4 h-4 flex-shrink-0 text-white'
+                            fill='none'
+                            stroke='currentColor'
+                            viewBox='0 0 24 24'
+                          >
+                            <path
+                              strokeLinecap='round'
+                              strokeLinejoin='round'
+                              strokeWidth='2'
+                              d='M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z'
+                            />
+                          </svg>
+                          <span className='whitespace-nowrap text-white'>
+                            打开本地 4K
                           </span>
                         </button>
 

@@ -219,7 +219,7 @@ export const UserMenu: React.FC = () => {
     isDoubanImageProxyBackupDropdownOpen,
     setIsDoubanImageProxyBackupDropdownOpen,
   ] = useState(false);
-  const [bufferStrategy, setBufferStrategy] = useState('medium');
+  const [bufferStrategy, setBufferStrategy] = useState('ultra');
   const [nextEpisodePreCache, setNextEpisodePreCache] = useState(true);
   const [nextEpisodeDanmakuPreload, setNextEpisodeDanmakuPreload] =
     useState(true);
@@ -2315,7 +2315,7 @@ export const UserMenu: React.FC = () => {
       localStorage.setItem('doubanImageProxyTypeBackup', 'server');
       localStorage.setItem('doubanImageProxyUrlBackup', '');
       localStorage.setItem('tmdbImageBaseUrl', 'https://image.tmdb.org');
-      localStorage.setItem('bufferStrategy', 'medium');
+      localStorage.setItem('bufferStrategy', 'ultra');
       localStorage.setItem('nextEpisodePreCache', 'true');
       localStorage.setItem('nextEpisodeDanmakuPreload', 'true');
       localStorage.setItem('disablePlaybackThumbnail', 'true');
