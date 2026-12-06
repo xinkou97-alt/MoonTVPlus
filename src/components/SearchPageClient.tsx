@@ -33,6 +33,10 @@ import {
   getSearchHistory,
   subscribeToDataUpdates,
 } from '@/lib/db.client';
+import {
+  createSearchTitleScorer,
+  getShorterSearchTitle,
+} from '@/lib/search-relevance';
 import { SearchResult } from '@/lib/types';
 import {
   appendSpecialSourceParam,
@@ -432,52 +436,27 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
     return getEpisodeCount(item) === 1 ? 'movie' : 'tv';
   };
 
-  // 辅助函数：检查标题是否包含搜索词（用于精确搜索）
-  const titleContainsQuery = (title: string, query: string): boolean => {
-    if (!exactSearch) return true; // 如果未开启精确搜索，不过滤
-    if (!query || !title) return true; // 如果没有搜索词或标题，不过滤
-
-    const normalizedTitle = title.toLowerCase();
-    const normalizedQuery = query.toLowerCase();
-
-    return normalizedTitle.includes(normalizedQuery);
-  };
-
-  const getQueryRelevanceScore = (title: string, query: string): number => {
-    const normTitle = normalizeTitle(title).toLowerCase();
-    const normQuery = normalizeTitle(query).toLowerCase();
-    if (!normQuery || !normTitle) return 0;
-    if (normTitle === normQuery) return 10000;
-    if (normTitle.includes(normQuery)) {
-      return 5000 - Math.min(2000, normTitle.length - normQuery.length);
-    }
-    if (normQuery.includes(normTitle)) {
-      return 4000 + normTitle.length;
-    }
-    let hits = 0;
-    const uniqueChars = Array.from(new Set(normQuery.split('')));
-    for (const ch of uniqueChars) {
-      if (normTitle.includes(ch)) hits += 1;
-    }
-    return Math.round((hits / normQuery.length) * 1000) + hits * 10;
-  };
-
-  const allExactSearchResults = useMemo(() => {
-    if (!exactSearch) return searchResults;
-
-    const filtered = searchResults.filter((item) =>
-      titleContainsQuery(item.title, submittedSearchQuery)
+  const { relevantResults, titleScores } = useMemo(() => {
+    const scoreTitle = createSearchTitleScorer(submittedSearchQuery, exactSearch);
+    const titleScores = new Map<string, number>();
+    const relevantResults = searchResults.filter(({ title }) => {
+      if (!titleScores.has(title)) titleScores.set(title, scoreTitle(title));
+      return (titleScores.get(title) ?? 0) > 0;
+    });
+    relevantResults.sort(
+      (a, b) => (titleScores.get(b.title) ?? 0) - (titleScores.get(a.title) ?? 0)
     );
-    // 精确过滤为 0 条时自动兜底展示相近结果，避免白屏 0 组
-    return filtered.length > 0 ? filtered : searchResults;
+    return { relevantResults, titleScores };
   }, [searchResults, submittedSearchQuery, exactSearch]);
+
+  const shorterSearchTitle = getShorterSearchTitle(submittedSearchQuery);
 
   // 聚合后的结果（按标题和年份分组）
   const aggregatedResults = useMemo(() => {
     //===== 阶段1：按 normalizedTitle-type 初步分组 =====
     const preliminaryMap = new Map<string, SearchResult[]>();
 
-    allExactSearchResults.forEach((item) => {
+    relevantResults.forEach((item) => {
       const normalizedTitle = normalizeTitle(item.title);
       const type = getType(item);
       const preliminaryKey = `${normalizedTitle}-${type}`;
@@ -534,19 +513,18 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
       }
     });
 
-    // 按相关度（精确命中 > 包含 > 高重合 > 同组源数量）排序返回聚合结果
+    // 相关度相同时，优先显示可用来源更多的分组。
     const entries = keyOrder.map(
       (key) => [key, finalMap.get(key)!] as [string, SearchResult[]]
     );
-    if (!submittedSearchQuery.trim()) return entries;
     return entries.sort((a, b) => {
       const scoreDiff =
-        getQueryRelevanceScore(b[1][0]?.title || '', submittedSearchQuery) -
-        getQueryRelevanceScore(a[1][0]?.title || '', submittedSearchQuery);
+        (titleScores.get(b[1][0].title) ?? 0) -
+        (titleScores.get(a[1][0].title) ?? 0);
       if (scoreDiff !== 0) return scoreDiff;
       return b[1].length - a[1].length;
     });
-  }, [allExactSearchResults, submittedSearchQuery]);
+  }, [relevantResults, titleScores]);
 
   // 当聚合结果变化时，如果某个聚合已存在，则调用其卡片 ref 的 set 方法增量更新
   useEffect(() => {
@@ -579,14 +557,6 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
 
   // 构建筛选选项
   const filterOptions = useMemo(() => {
-    const exactSearchFiltered = (() => {
-      if (!exactSearch) return searchResults;
-      const filtered = searchResults.filter((item) =>
-        titleContainsQuery(item.title, currentQueryRef.current)
-      );
-      return filtered.length > 0 ? filtered : searchResults;
-    })();
-
     const buildSourceOptions = (
       sourceEntries: Array<{ source: string; source_name: string }>
     ) => [
@@ -646,7 +616,7 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
       ];
     };
 
-    const allForSourceOptions = exactSearchFiltered.filter((item) => {
+    const allForSourceOptions = relevantResults.filter((item) => {
       if (filterAll.title !== 'all' && item.title !== filterAll.title)
         return false;
       if (filterAll.year !== 'all' && item.year !== filterAll.year)
@@ -654,7 +624,7 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
       return true;
     });
 
-    const allForTitleOptions = exactSearchFiltered.filter((item) => {
+    const allForTitleOptions = relevantResults.filter((item) => {
       if (filterAll.source !== 'all' && item.source !== filterAll.source)
         return false;
       if (filterAll.year !== 'all' && item.year !== filterAll.year)
@@ -662,7 +632,7 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
       return true;
     });
 
-    const allForYearOptions = exactSearchFiltered.filter((item) => {
+    const allForYearOptions = relevantResults.filter((item) => {
       if (filterAll.source !== 'all' && item.source !== filterAll.source)
         return false;
       if (filterAll.title !== 'all' && item.title !== filterAll.title)
@@ -755,13 +725,13 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
     ];
 
     return { categoriesAll, categoriesAgg };
-  }, [searchResults, aggregatedResults, exactSearch, filterAll, filterAgg]);
+  }, [relevantResults, aggregatedResults, filterAll, filterAgg]);
 
   // 非聚合：应用筛选与排序
   const filteredAllResults = useMemo(() => {
     const { source, title, year, yearOrder } = filterAll;
 
-    const filtered = allExactSearchResults.filter((item) => {
+    const filtered = relevantResults.filter((item) => {
       if (source !== 'all' && item.source !== source) return false;
       if (title !== 'all' && item.title !== title) return false;
       if (year !== 'all' && item.year !== year) return false;
@@ -790,7 +760,7 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
         ? a.title.localeCompare(b.title)
         : b.title.localeCompare(a.title);
     });
-  }, [allExactSearchResults, filterAll, searchQuery]);
+  }, [relevantResults, filterAll, searchQuery]);
 
   // 聚合：应用筛选与排序
   const filteredAggResults = useMemo(() => {
@@ -854,7 +824,7 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
       : filteredAllResults.length;
     const totalCount = isAggregateView
       ? aggregatedResults.length
-      : allExactSearchResults.length;
+      : relevantResults.length;
 
     return {
       visibleCount,
@@ -868,7 +838,7 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
     filteredAggResults.length,
     filteredAllResults.length,
     aggregatedResults.length,
-    allExactSearchResults.length,
+    relevantResults.length,
   ]);
 
   useEffect(() => {
@@ -2313,14 +2283,23 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
                       )}
                     </div>
                   </div>
-                  {searchResults.length === 0 ? (
+                  {relevantResults.length === 0 ? (
                     isLoading ? (
                       <div className='flex justify-center items-center h-40'>
                         <div className='animate-spin rounded-full h-8 w-8 border-b-2 border-green-500'></div>
                       </div>
                     ) : (
-                      <div className='text-center text-gray-500 py-8 dark:text-gray-400'>
-                        未找到相关结果
+                      <div className='py-8 text-center text-gray-500 dark:text-gray-400'>
+                        <p>未找到与「{submittedSearchQuery}」匹配的影片</p>
+                        {shorterSearchTitle && (
+                          <button
+                            type='button'
+                            onClick={() => handleSuggestionSelect(shorterSearchTitle)}
+                            className='mt-3 rounded-lg px-3 py-2 text-sm font-medium text-green-700 hover:bg-green-50 dark:text-green-400 dark:hover:bg-green-900/30'
+                          >
+                            试搜「{shorterSearchTitle}」
+                          </button>
+                        )}
                       </div>
                     )
                   ) : (
