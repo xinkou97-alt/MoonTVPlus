@@ -35,6 +35,7 @@ import {
 } from '@/lib/db.client';
 import {
   createSearchTitleScorer,
+  getFallbackSearchQueries,
   getShorterSearchTitle,
 } from '@/lib/search-relevance';
 import { SearchResult } from '@/lib/types';
@@ -144,6 +145,17 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
   const [isFromCache, setIsFromCache] = useState(false);
   // 精确搜索开关（默认关闭，支持容错模糊匹配与智能排序）
   const [exactSearch, setExactSearch] = useState(false);
+  const exactSearchRef = useRef(false);
+  exactSearchRef.current = exactSearch;
+  // 自动容错补搜提示状态
+  const [autoFallbackQuery, setAutoFallbackQuery] = useState<string | null>(
+    null
+  );
+  const fallbackStateRef = useRef<{
+    originalQuery: string;
+    candidates: string[];
+    nextIndex: number;
+  }>({ originalQuery: '', candidates: [], nextIndex: 0 });
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [privateLibraryOnly, setPrivateLibraryOnly] = useState(false);
   const [privateLibraryOnlyReady, setPrivateLibraryOnlyReady] = useState(false);
@@ -1286,6 +1298,7 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
       setTotalSources(0);
       setCompletedSources(0);
       setIsFromCache(false);
+      setAutoFallbackQuery(null);
       if (query) {
         setSearchQuery(query);
         setShowResults(true);
@@ -1318,6 +1331,7 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
           setCompletedSources(1);
           setShowSuggestions(false);
           setIsFromCache(true); // 标记为缓存结果
+          setAutoFallbackQuery(null);
           // 保存到搜索历史
           addSearchHistory(query);
           return;
@@ -1330,31 +1344,13 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
         setForceRefresh(false);
       }
 
-      // 开始新搜索时，重置缓存标记
+      // 开始新搜索时，重置缓存标记与容错补搜状态
       setIsFromCache(false);
-
-      // 新搜索：关闭旧连接并清空结果
-      if (eventSourceRef.current) {
-        try {
-          eventSourceRef.current.close();
-        } catch {}
-        eventSourceRef.current = null;
-      }
-      // 先设置加载状态，再清空结果，避免短暂显示"暂无搜索结果"
-      setIsLoading(true);
-      setShowResults(true);
-      setSearchResults([]);
-      setTotalSources(0);
-      setCompletedSources(0);
-      // 清理缓冲
-      pendingResultsRef.current = [];
-      if (flushTimerRef.current) {
-        clearTimeout(flushTimerRef.current);
-        flushTimerRef.current = null;
-      }
+      setAutoFallbackQuery(null);
 
       // 每次搜索时重新读取设置，确保使用最新的配置
       let currentFluidSearch = useFluidSearch;
+      let isExactMode = exactSearchRef.current;
       if (typeof window !== 'undefined') {
         const savedFluidSearch = localStorage.getItem('fluidSearch');
         if (savedFluidSearch !== null) {
@@ -1364,6 +1360,10 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
             (window as any).RUNTIME_CONFIG?.FLUID_SEARCH !== false;
           currentFluidSearch = defaultFluidSearch;
         }
+        const savedExactSearch = localStorage.getItem('exactSearch');
+        if (savedExactSearch !== null) {
+          isExactMode = savedExactSearch === 'true';
+        }
       }
 
       // 如果读取的配置与当前状态不同，更新状态
@@ -1371,144 +1371,237 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
         setUseFluidSearch(currentFluidSearch);
       }
 
-      if (currentFluidSearch) {
-        // 流式搜索：打开新的流式连接
-        const searchUrl = `/api/search/ws?q=${encodeURIComponent(trimmed)}${
-          privateLibraryOnly ? '&privateOnly=1' : ''
-        }`;
-        const es = new EventSource(appendSpecialSourceParam(searchUrl));
-        eventSourceRef.current = es;
+      fallbackStateRef.current = {
+        originalQuery: trimmed,
+        candidates: isExactMode ? [] : getFallbackSearchQueries(trimmed),
+        nextIndex: 0,
+      };
 
-        es.onmessage = (event) => {
-          if (!event.data) return;
+      const hasRelevantMatchForOriginal = (
+        items: SearchResult[],
+        originalQuery: string,
+        exactMode: boolean
+      ) => {
+        if (items.length === 0) return false;
+        const scoreFn = createSearchTitleScorer(originalQuery, exactMode);
+        return items.some((item) => scoreFn(item.title) > 0);
+      };
+
+      const executeVideoSearch = (
+        effectiveQuery: string,
+        originalQuery: string,
+        fluidEnabled: boolean,
+        exactMode: boolean
+      ) => {
+        if (currentQueryRef.current !== originalQuery) return;
+
+        // 关闭旧连接并重置本轮状态
+        if (eventSourceRef.current) {
           try {
-            const payload = JSON.parse(event.data);
-            if (currentQueryRef.current !== trimmed) return;
-            switch (payload.type) {
-              case 'start':
-                setTotalSources(payload.totalSources || 0);
-                setCompletedSources(0);
-                break;
-              case 'source_result': {
-                setCompletedSources((prev) => prev + 1);
-                if (
-                  Array.isArray(payload.results) &&
-                  payload.results.length > 0
-                ) {
-                  // 缓冲新增结果，节流刷入，避免频繁重渲染导致闪烁
-                  const activeYearOrder =
-                    viewMode === 'agg'
-                      ? filterAgg.yearOrder
-                      : filterAll.yearOrder;
-                  const incoming: SearchResult[] =
-                    activeYearOrder === 'none'
-                      ? sortBatchForNoOrder(payload.results as SearchResult[])
-                      : (payload.results as SearchResult[]);
-                  pendingResultsRef.current.push(...incoming);
-                  if (!flushTimerRef.current) {
-                    flushTimerRef.current = window.setTimeout(() => {
-                      const toAppend = pendingResultsRef.current;
-                      pendingResultsRef.current = [];
-                      startTransition(() => {
-                        setSearchResults((prev) => prev.concat(toAppend));
-                      });
-                      flushTimerRef.current = null;
-                    }, 80);
+            eventSourceRef.current.close();
+          } catch {}
+          eventSourceRef.current = null;
+        }
+        pendingResultsRef.current = [];
+        if (flushTimerRef.current) {
+          clearTimeout(flushTimerRef.current);
+          flushTimerRef.current = null;
+        }
+
+        // 先设置加载状态，再清空结果，避免短暂显示"暂无搜索结果"
+        setIsLoading(true);
+        setShowResults(true);
+        setSearchResults([]);
+        setTotalSources(0);
+        setCompletedSources(0);
+
+        const tryNextFallback = (): boolean => {
+          if (currentQueryRef.current !== originalQuery || exactMode) {
+            return false;
+          }
+          const state = fallbackStateRef.current;
+          if (
+            state.originalQuery === originalQuery &&
+            state.nextIndex < state.candidates.length
+          ) {
+            const nextCandidate = state.candidates[state.nextIndex];
+            state.nextIndex += 1;
+            setAutoFallbackQuery(nextCandidate);
+            executeVideoSearch(
+              nextCandidate,
+              originalQuery,
+              fluidEnabled,
+              exactMode
+            );
+            return true;
+          }
+          return false;
+        };
+
+        if (fluidEnabled) {
+          // 流式搜索：打开新的流式连接
+          const searchUrl = `/api/search/ws?q=${encodeURIComponent(
+            effectiveQuery
+          )}${privateLibraryOnly ? '&privateOnly=1' : ''}`;
+          const es = new EventSource(appendSpecialSourceParam(searchUrl));
+          eventSourceRef.current = es;
+          const collectedResults: SearchResult[] = [];
+
+          es.onmessage = (event) => {
+            if (!event.data) return;
+            try {
+              const payload = JSON.parse(event.data);
+              if (currentQueryRef.current !== originalQuery) return;
+              switch (payload.type) {
+                case 'start':
+                  setTotalSources(payload.totalSources || 0);
+                  setCompletedSources(0);
+                  break;
+                case 'source_result': {
+                  setCompletedSources((prev) => prev + 1);
+                  if (
+                    Array.isArray(payload.results) &&
+                    payload.results.length > 0
+                  ) {
+                    const activeYearOrder =
+                      viewMode === 'agg'
+                        ? filterAgg.yearOrder
+                        : filterAll.yearOrder;
+                    const incoming: SearchResult[] =
+                      activeYearOrder === 'none'
+                        ? sortBatchForNoOrder(payload.results as SearchResult[])
+                        : (payload.results as SearchResult[]);
+                    collectedResults.push(...incoming);
+                    pendingResultsRef.current.push(...incoming);
+                    if (!flushTimerRef.current) {
+                      flushTimerRef.current = window.setTimeout(() => {
+                        const toAppend = pendingResultsRef.current;
+                        pendingResultsRef.current = [];
+                        startTransition(() => {
+                          setSearchResults((prev) => prev.concat(toAppend));
+                        });
+                        flushTimerRef.current = null;
+                      }, 80);
+                    }
                   }
+                  break;
                 }
-                break;
-              }
-              case 'source_error':
-                setCompletedSources((prev) => prev + 1);
-                break;
-              case 'complete':
-                setCompletedSources(payload.completedSources || totalSources);
-                // 完成前确保将缓冲写入
-                if (pendingResultsRef.current.length > 0) {
-                  const toAppend = pendingResultsRef.current;
-                  pendingResultsRef.current = [];
+                case 'source_error':
+                  setCompletedSources((prev) => prev + 1);
+                  break;
+                case 'complete': {
+                  setCompletedSources(payload.completedSources || totalSources);
+                  try {
+                    es.close();
+                  } catch {}
+                  if (eventSourceRef.current === es) {
+                    eventSourceRef.current = null;
+                  }
                   if (flushTimerRef.current) {
                     clearTimeout(flushTimerRef.current);
                     flushTimerRef.current = null;
                   }
-                  startTransition(() => {
-                    setSearchResults((prev) => {
-                      const newResults = prev.concat(toAppend);
-                      // 缓存完整的搜索结果
-                      setCachedResults(trimmed, newResults);
-                      return newResults;
-                    });
-                  });
-                } else {
-                  // 即使没有待写入的缓冲，也缓存当前结果
-                  setSearchResults((prev) => {
-                    setCachedResults(trimmed, prev);
-                    return prev;
-                  });
-                }
-                setIsLoading(false);
-                try {
-                  es.close();
-                } catch {}
-                if (eventSourceRef.current === es) {
-                  eventSourceRef.current = null;
-                }
-                break;
-            }
-          } catch {}
-        };
+                  pendingResultsRef.current = [];
 
-        es.onerror = () => {
-          setIsLoading(false);
-          // 错误时也清空缓冲
-          if (pendingResultsRef.current.length > 0) {
-            const toAppend = pendingResultsRef.current;
-            pendingResultsRef.current = [];
+                  const matched = hasRelevantMatchForOriginal(
+                    collectedResults,
+                    originalQuery,
+                    exactMode
+                  );
+                  if (!matched && tryNextFallback()) {
+                    return;
+                  }
+
+                  startTransition(() => {
+                    setSearchResults(collectedResults);
+                  });
+                  if (matched) {
+                    setCachedResults(originalQuery, collectedResults);
+                  }
+                  setIsLoading(false);
+                  break;
+                }
+              }
+            } catch {}
+          };
+
+          es.onerror = () => {
+            try {
+              es.close();
+            } catch {}
+            if (eventSourceRef.current === es) {
+              eventSourceRef.current = null;
+            }
             if (flushTimerRef.current) {
               clearTimeout(flushTimerRef.current);
               flushTimerRef.current = null;
             }
-            startTransition(() => {
-              setSearchResults((prev) => prev.concat(toAppend));
-            });
-          }
-          try {
-            es.close();
-          } catch {}
-          if (eventSourceRef.current === es) {
-            eventSourceRef.current = null;
-          }
-        };
-      } else {
-        // 传统搜索：使用普通接口
-        const searchUrl = `/api/search?q=${encodeURIComponent(trimmed)}${
-          privateLibraryOnly ? '&privateOnly=1' : ''
-        }`;
-        fetch(appendSpecialSourceParam(searchUrl))
-          .then((response) => response.json())
-          .then((data) => {
-            if (currentQueryRef.current !== trimmed) return;
+            pendingResultsRef.current = [];
 
-            if (data.results && Array.isArray(data.results)) {
+            if (currentQueryRef.current !== originalQuery) return;
+            const matched = hasRelevantMatchForOriginal(
+              collectedResults,
+              originalQuery,
+              exactMode
+            );
+            if (!matched && tryNextFallback()) {
+              return;
+            }
+            if (collectedResults.length > 0) {
+              startTransition(() => {
+                setSearchResults(collectedResults);
+              });
+            }
+            setIsLoading(false);
+          };
+        } else {
+          // 传统搜索：使用普通接口
+          const searchUrl = `/api/search?q=${encodeURIComponent(
+            effectiveQuery
+          )}${privateLibraryOnly ? '&privateOnly=1' : ''}`;
+          fetch(appendSpecialSourceParam(searchUrl))
+            .then((response) => response.json())
+            .then((data) => {
+              if (currentQueryRef.current !== originalQuery) return;
+
+              const rawResults =
+                data.results && Array.isArray(data.results)
+                  ? (data.results as SearchResult[])
+                  : [];
               const activeYearOrder =
                 viewMode === 'agg' ? filterAgg.yearOrder : filterAll.yearOrder;
               const results: SearchResult[] =
                 activeYearOrder === 'none'
-                  ? sortBatchForNoOrder(data.results as SearchResult[])
-                  : (data.results as SearchResult[]);
+                  ? sortBatchForNoOrder(rawResults)
+                  : rawResults;
+
+              const matched = hasRelevantMatchForOriginal(
+                results,
+                originalQuery,
+                exactMode
+              );
+              if (!matched && tryNextFallback()) {
+                return;
+              }
 
               setSearchResults(results);
-              // 缓存搜索结果
-              setCachedResults(trimmed, results);
+              if (matched) {
+                setCachedResults(originalQuery, results);
+              }
               setTotalSources(1);
               setCompletedSources(1);
-            }
-            setIsLoading(false);
-          })
-          .catch(() => {
-            setIsLoading(false);
-          });
-      }
+              setIsLoading(false);
+            })
+            .catch(() => {
+              if (currentQueryRef.current !== originalQuery) return;
+              if (!tryNextFallback()) {
+                setIsLoading(false);
+              }
+            });
+        }
+      };
+
+      executeVideoSearch(trimmed, trimmed, currentFluidSearch, isExactMode);
       setShowSuggestions(false);
 
       // 保存到搜索历史 (事件监听会自动更新界面)
@@ -2283,6 +2376,12 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
                       )}
                     </div>
                   </div>
+                  {autoFallbackQuery && (
+                    <div className='mb-3 rounded-lg border border-green-200 bg-green-50/70 px-3 py-2 text-xs text-green-800 dark:border-green-800/60 dark:bg-green-900/25 dark:text-green-300'>
+                      未找到「{submittedSearchQuery}」的精确片源，已自动容错搜索「
+                      {autoFallbackQuery}」为您匹配以下相近影片
+                    </div>
+                  )}
                   {relevantResults.length === 0 ? (
                     isLoading ? (
                       <div className='flex justify-center items-center h-40'>
@@ -2291,15 +2390,18 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
                     ) : (
                       <div className='py-8 text-center text-gray-500 dark:text-gray-400'>
                         <p>未找到与「{submittedSearchQuery}」匹配的影片</p>
-                        {shorterSearchTitle && (
-                          <button
-                            type='button'
-                            onClick={() => handleSuggestionSelect(shorterSearchTitle)}
-                            className='mt-3 rounded-lg px-3 py-2 text-sm font-medium text-green-700 hover:bg-green-50 dark:text-green-400 dark:hover:bg-green-900/30'
-                          >
-                            试搜「{shorterSearchTitle}」
-                          </button>
-                        )}
+                        {shorterSearchTitle &&
+                          shorterSearchTitle !== autoFallbackQuery && (
+                            <button
+                              type='button'
+                              onClick={() =>
+                                handleSuggestionSelect(shorterSearchTitle)
+                              }
+                              className='mt-3 rounded-lg px-3 py-2 text-sm font-medium text-green-700 hover:bg-green-50 dark:text-green-400 dark:hover:bg-green-900/30'
+                            >
+                              试搜「{shorterSearchTitle}」
+                            </button>
+                          )}
                       </div>
                     )
                   ) : (
