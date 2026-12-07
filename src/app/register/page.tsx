@@ -2,10 +2,11 @@
 
 'use client';
 
-import { AlertCircle, CheckCircle, Eye, EyeOff, Send, User, Lock } from 'lucide-react';
+import { AlertCircle, CheckCircle, Eye, EyeOff, Lock,Send, User } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useState } from 'react';
 
+import { accountPageHref, getReturnPath } from '@/lib/account-navigation';
 import { CURRENT_VERSION } from '@/lib/version';
 import { checkForUpdates, UpdateStatus } from '@/lib/version_check';
 
@@ -70,6 +71,7 @@ function VersionDisplay() {
 function RegisterPageClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const loginHref = accountPageHref('/login', getReturnPath(searchParams.get('redirect')));
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -125,10 +127,10 @@ function RegisterPageClient() {
 
       // 如果未开启注册，重定向到登录页
       if (!config.EnableRegistration) {
-        router.replace('/login');
+        router.replace(loginHref);
       }
     }
-  }, [router, searchParams]);
+  }, [loginHref, router, searchParams]);
 
   // 加载Cloudflare Turnstile脚本
   useEffect(() => {
@@ -223,8 +225,7 @@ function RegisterPageClient() {
         }
 
         // 注册成功，跳转到登录页
-        const redirect = searchParams.get('redirect') || '/login';
-        router.replace(redirect);
+        router.replace(loginHref);
       } else {
         // 注册失败，重置Turnstile
         if (siteConfig?.RegistrationRequireTurnstile && turnstileWidgetId !== null && (window as any).turnstile) {
@@ -276,7 +277,7 @@ function RegisterPageClient() {
       <div className='absolute top-4 right-4'>
         <ThemeToggle />
       </div>
-      <div className='relative z-10 w-full max-w-md rounded-3xl bg-gradient-to-b from-white/90 via-white/70 to-white/40 dark:from-zinc-900/90 dark:via-zinc-900/70 dark:to-zinc-900/40 shadow-2xl p-10 dark:border dark:border-zinc-800'>
+      <div className='relative z-10 w-full max-w-md rounded-3xl bg-gradient-to-b from-white/90 via-white/70 to-white/40 dark:from-zinc-900/90 dark:via-zinc-900/70 dark:to-zinc-900/40 shadow-2xl p-6 sm:p-10 dark:border dark:border-zinc-800'>
         <h1 className='text-green-600 tracking-tight text-center text-3xl font-extrabold mb-2 bg-clip-text drop-shadow-sm'>
           {siteName}
         </h1>
@@ -318,7 +319,7 @@ function RegisterPageClient() {
 
             <button
               type='button'
-              onClick={() => router.replace(searchParams.get('redirect') || '/login')}
+              onClick={() => router.replace(loginHref)}
               className='inline-flex w-full justify-center rounded-lg bg-green-600 py-3 text-base font-semibold text-white shadow-lg transition-all duration-200 hover:bg-green-700'
             >
               前往登录
@@ -366,6 +367,7 @@ function RegisterPageClient() {
               <button
                 type='button'
                 className='absolute inset-y-0 right-0 flex items-center pr-3 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
+                aria-label={showPassword ? '隐藏密码' : '显示密码'}
                 onClick={() => setShowPassword(!showPassword)}
               >
                 {showPassword ? (
@@ -397,6 +399,7 @@ function RegisterPageClient() {
               <button
                 type='button'
                 className='absolute inset-y-0 right-0 flex items-center pr-3 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
+                aria-label={showConfirmPassword ? '隐藏确认密码' : '显示确认密码'}
                 onClick={() => setShowConfirmPassword(!showConfirmPassword)}
               >
                 {showConfirmPassword ? (
@@ -438,7 +441,7 @@ function RegisterPageClient() {
           )}
 
           {error && (
-            <p className='text-sm text-red-600 dark:text-red-400'>{error}</p>
+            <p role='alert' className='text-sm text-red-600 dark:text-red-400'>{error}</p>
           )}
 
           {/* 注册按钮 */}
@@ -458,7 +461,7 @@ function RegisterPageClient() {
           <div className='text-center'>
             <button
               type='button'
-              onClick={() => router.push('/login')}
+              onClick={() => router.push(loginHref)}
               className='text-sm text-green-600 dark:text-green-400 hover:text-green-700 dark:hover:text-green-300 transition-colors'
             >
               已有账号？返回登录
@@ -476,7 +479,7 @@ function RegisterPageClient() {
 
 export default function RegisterPage() {
   return (
-    <Suspense fallback={<div>Loading...</div>}>
+    <Suspense fallback={<div role='status'>正在打开注册页…</div>}>
       <RegisterPageClient />
     </Suspense>
   );

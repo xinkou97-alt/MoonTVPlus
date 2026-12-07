@@ -42,6 +42,33 @@ interface HomeModule {
   order: number;
 }
 
+type RecommendationId = 'hotMovies' | 'hotTvShows' | 'hotVarietyShows' | 'bangumiCalendar';
+type RecommendationStatus = 'loading' | 'ready' | 'empty' | 'failed';
+
+function RecommendationMessage({
+  status,
+  onRetry,
+}: {
+  status: RecommendationStatus | undefined;
+  onRetry: () => void;
+}) {
+  if (status !== 'empty' && status !== 'failed') return null;
+
+  return (
+    <div role='status' className='flex min-h-16 flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-gray-200 px-4 py-3 text-sm text-gray-600 dark:border-gray-800 dark:text-gray-400'>
+      <span>{status === 'failed' ? '暂时无法加载推荐' : '暂无推荐'}</span>
+      {status === 'failed' && (
+        <button type='button' onClick={onRetry} className='px-1 py-1 font-medium text-green-700 hover:underline dark:text-green-400'>
+          重试
+        </button>
+      )}
+      <Link href='/search' className='px-1 py-1 font-medium text-green-700 hover:underline dark:text-green-400'>
+        搜索影片
+      </Link>
+    </div>
+  );
+}
+
 function HomeClient() {
   // 移除了 activeTab 状态，收藏夹功能已移到 UserMenu
   const [hotMovies, setHotMovies] = useState<DoubanItem[]>([]);
@@ -52,7 +79,11 @@ function HomeClient() {
   const [bangumiCalendarData, setBangumiCalendarData] = useState<
     BangumiCalendarData[]
   >([]);
-  const [loading, setLoading] = useState(true);
+  const [recommendationStatus, setRecommendationStatus] = useState<
+    Partial<Record<RecommendationId, RecommendationStatus>>
+  >({});
+  const [recommendationAttempt, setRecommendationAttempt] = useState(0);
+  const retryRecommendations = () => setRecommendationAttempt((attempt) => attempt + 1);
   const { announcement, announcementDisplayMode } = useSite();
   // 首页模块配置状态
   const [homeModules, setHomeModules] = useState<HomeModule[]>([
@@ -384,180 +415,102 @@ function HomeClient() {
   }, [announcement, announcementDisplayMode]);
 
   useEffect(() => {
-    const CACHE_DURATION = 60 * 60 * 1000; // 1小时
+    const cacheDuration = 60 * 60 * 1000;
+    let cancelled = false;
 
-    const getCache = (key: string) => {
-      try {
-        const cached = localStorage.getItem(key);
-        if (!cached) return null;
-        const { data, timestamp } = JSON.parse(cached);
-        return { data, expired: Date.now() - timestamp > CACHE_DURATION };
-      } catch {
-        return null;
-      }
-    };
-
-    const setCache = (key: string, data: any) => {
-      try {
-        localStorage.setItem(
-          key,
-          JSON.stringify({ data, timestamp: Date.now() })
-        );
-      } catch {
-        // Ignore localStorage errors
-      }
-    };
-
-    const moviesCache = getCache('homepage_movies');
-    const tvShowsCache = getCache('homepage_tvshows');
-    const varietyCache = getCache('homepage_variety');
-    const bangumiCache = getCache('homepage_bangumi');
-    const duanjuCache = getCache('homepage_duanju');
-    const upcomingCache = getCache('homepage_upcoming');
-
-    if (moviesCache?.data) setHotMovies(moviesCache.data);
-    if (tvShowsCache?.data) setHotTvShows(tvShowsCache.data);
-    if (varietyCache?.data) setHotVarietyShows(varietyCache.data);
-    if (bangumiCache?.data) setBangumiCalendarData(bangumiCache.data);
-    if (duanjuCache?.data) setHotDuanju(duanjuCache.data);
-    if (upcomingCache?.data) setUpcomingContent(upcomingCache.data);
-
-    const hasCache =
-      moviesCache ||
-      tvShowsCache ||
-      varietyCache ||
-      bangumiCache ||
-      duanjuCache ||
-      upcomingCache;
-    if (hasCache) setLoading(false);
-
-    const needsRefresh =
-      !moviesCache ||
-      moviesCache.expired ||
-      !tvShowsCache ||
-      tvShowsCache.expired ||
-      !varietyCache ||
-      varietyCache.expired ||
-      !bangumiCache ||
-      bangumiCache.expired ||
-      !duanjuCache ||
-      duanjuCache.expired ||
-      !upcomingCache ||
-      upcomingCache.expired;
-
-    if (needsRefresh) {
-      (async () => {
-        try {
-          const [
-            moviesData,
-            tvShowsData,
-            varietyShowsData,
-            bangumiCalendarData,
-          ] = await Promise.all([
-            getDoubanCategories({
-              kind: 'movie',
-              category: '热门',
-              type: '全部',
-            }).catch((error) => {
-              console.error('获取热门电影数据失败:', error);
-              return null;
-            }),
-            getDoubanCategories({
-              kind: 'tv',
-              category: 'tv',
-              type: 'tv',
-            }).catch((error) => {
-              console.error('获取热门剧集数据失败:', error);
-              return null;
-            }),
-            getDoubanCategories({
-              kind: 'tv',
-              category: 'show',
-              type: 'show',
-            }).catch((error) => {
-              console.error('获取热门综艺数据失败:', error);
-              return null;
-            }),
-            GetBangumiCalendarData().catch((error) => {
-              console.error('获取新番放送数据失败:', error);
-              return [];
-            }),
-          ]);
-
-          if (moviesData?.code === 200) {
-            setHotMovies(moviesData.list);
-            if (moviesData.list && moviesData.list.length > 0) {
-              setCache('homepage_movies', moviesData.list);
-            }
-          }
-          if (tvShowsData?.code === 200) {
-            setHotTvShows(tvShowsData.list);
-            if (tvShowsData.list && tvShowsData.list.length > 0) {
-              setCache('homepage_tvshows', tvShowsData.list);
-            }
-          }
-          if (varietyShowsData?.code === 200) {
-            setHotVarietyShows(varietyShowsData.list);
-            if (varietyShowsData.list && varietyShowsData.list.length > 0) {
-              setCache('homepage_variety', varietyShowsData.list);
-            }
-          }
-          setBangumiCalendarData(bangumiCalendarData);
-          if (bangumiCalendarData && bangumiCalendarData.length > 0) {
-            setCache('homepage_bangumi', bangumiCalendarData);
-          }
-
-          try {
-            const duanjuResponse = await fetch('/api/duanju/recommends');
-            if (duanjuResponse.ok) {
-              const duanjuResult = await duanjuResponse.json();
-              if (
-                duanjuResult.code === 200 &&
-                duanjuResult.data &&
-                duanjuResult.data.length > 0
-              ) {
-                setHotDuanju(duanjuResult.data);
-                setCache('homepage_duanju', duanjuResult.data);
-              }
-            }
-          } catch (error) {
-            console.error('获取热播短剧数据失败:', error);
-          }
-
-          try {
-            const response = await fetch('/api/tmdb/upcoming');
-            if (response.ok) {
-              const result = await response.json();
-              if (
-                result.code === 200 &&
-                result.data &&
-                result.data.length > 0
-              ) {
-                const sorted = [...result.data].sort((a, b) => {
-                  const dateA = new Date(
-                    a.release_date || '9999-12-31'
-                  ).getTime();
-                  const dateB = new Date(
-                    b.release_date || '9999-12-31'
-                  ).getTime();
-                  return dateA - dateB;
-                });
-                setUpcomingContent(sorted);
-                setCache('homepage_upcoming', sorted);
-              }
-            }
-          } catch (error) {
-            console.error('获取TMDB即将上映数据失败:', error);
-          }
-
-          setLoading(false);
-        } catch (error) {
-          console.error('获取推荐数据失败:', error);
-          setLoading(false);
-        }
-      })();
+    function setStatus(id: RecommendationId | undefined, status: RecommendationStatus) {
+      if (id) setRecommendationStatus((current) => ({ ...current, [id]: status }));
     }
-  }, []);
+
+    function readCache<T>(key: string) {
+      try {
+        const stored = localStorage.getItem(key);
+        if (stored) {
+          const { data, timestamp } = JSON.parse(stored);
+          if (Array.isArray(data) && data.length > 0) {
+            return {
+              items: data as T[],
+              fresh: typeof timestamp === 'number' && Date.now() - timestamp < cacheDuration,
+            };
+          }
+        }
+      } catch {
+        // 缓存不可用时继续请求。
+      }
+      return null;
+    }
+
+    async function loadSection<T>(
+      key: string,
+      request: () => Promise<T[]>,
+      setItems: (items: T[]) => void,
+      id?: RecommendationId
+    ) {
+      const cached = readCache<T>(key);
+      if (cached) {
+        setItems(cached.items);
+        setStatus(id, 'ready');
+        if (cached.fresh) return;
+      } else {
+        setStatus(id, 'loading');
+      }
+
+      try {
+        const items = await request();
+        if (cancelled) return;
+        if (!Array.isArray(items)) throw new Error('推荐接口返回了无效的数据');
+        if (items.length === 0) {
+          setStatus(id, cached ? 'ready' : 'empty');
+          return;
+        }
+        setItems(items);
+        setStatus(id, 'ready');
+        try {
+          localStorage.setItem(key, JSON.stringify({ data: items, timestamp: Date.now() }));
+        } catch {
+          // 已加载的数据仍能显示。
+        }
+      } catch {
+        if (!cancelled) setStatus(id, cached ? 'ready' : 'failed');
+      }
+    }
+
+    async function doubanItems(params: Parameters<typeof getDoubanCategories>[0]) {
+      const result = await getDoubanCategories(params);
+      if (result.code !== 200) throw new Error('推荐接口暂时不可用');
+      return result.list;
+    }
+
+    async function apiItems<T>(path: string): Promise<T[]> {
+      const response = await fetch(path, { signal: AbortSignal.timeout(15000) });
+      if (!response.ok) throw new Error('推荐接口暂时不可用');
+      const result = await response.json();
+      if (result.code !== 200 || !Array.isArray(result.data)) {
+        throw new Error('推荐接口返回了无效的数据');
+      }
+      return result.data;
+    }
+
+    void loadSection('homepage_movies',
+      () => doubanItems({ kind: 'movie', category: '热门', type: '全部' }),
+      setHotMovies, 'hotMovies');
+    void loadSection('homepage_tvshows',
+      () => doubanItems({ kind: 'tv', category: 'tv', type: 'tv' }),
+      setHotTvShows, 'hotTvShows');
+    void loadSection('homepage_variety',
+      () => doubanItems({ kind: 'tv', category: 'show', type: 'show' }),
+      setHotVarietyShows, 'hotVarietyShows');
+    void loadSection('homepage_bangumi', GetBangumiCalendarData, setBangumiCalendarData, 'bangumiCalendar');
+    void loadSection('homepage_duanju', () => apiItems<any>('/api/duanju/recommends'), setHotDuanju);
+    void loadSection('homepage_upcoming', async () => {
+      const items = await apiItems<TMDBItem>('/api/tmdb/upcoming');
+      return items.sort((a, b) =>
+        (a.release_date || '9999-12-31').localeCompare(b.release_date || '9999-12-31')
+      );
+    }, setUpcomingContent);
+
+    return () => { cancelled = true; };
+  }, [recommendationAttempt]);
 
   const handleCloseAnnouncement = (announcement: string) => {
     setShowAnnouncement(false);
@@ -583,7 +536,7 @@ function HomeClient() {
               </Link>
             </div>
             <ScrollableRow>
-              {loading
+              {(recommendationStatus.hotMovies ?? 'loading') === 'loading'
                 ? Array.from({ length: 8 }).map((_, index) => (
                     <div
                       key={index}
@@ -611,6 +564,7 @@ function HomeClient() {
                     </div>
                   ))}
             </ScrollableRow>
+            <RecommendationMessage status={recommendationStatus.hotMovies} onRetry={retryRecommendations} />
           </section>
         );
 
@@ -631,17 +585,7 @@ function HomeClient() {
               </Link>
             </div>
             <ScrollableRow>
-              {loading
-                ? Array.from({ length: 8 }).map((_, index) => (
-                    <div
-                      key={index}
-                      className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
-                    >
-                      <div className='aspect-[2/3] bg-gray-200 dark:bg-gray-700 rounded-lg animate-pulse mb-2' />
-                      <div className='h-4 bg-gray-200 dark:bg-gray-700 rounded animate-pulse w-3/4' />
-                    </div>
-                  ))
-                : hotDuanju.map((duanju) => (
+              {hotDuanju.map((duanju) => (
                     <div
                       key={duanju.id + duanju.source}
                       className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
@@ -686,7 +630,7 @@ function HomeClient() {
               </Link>
             </div>
             <ScrollableRow>
-              {loading
+              {(recommendationStatus.bangumiCalendar ?? 'loading') === 'loading'
                 ? Array.from({ length: 8 }).map((_, index) => (
                     <div
                       key={index}
@@ -740,6 +684,7 @@ function HomeClient() {
                     ));
                   })()}
             </ScrollableRow>
+            <RecommendationMessage status={recommendationStatus.bangumiCalendar} onRetry={retryRecommendations} />
           </section>
         );
 
@@ -759,7 +704,7 @@ function HomeClient() {
               </Link>
             </div>
             <ScrollableRow>
-              {loading
+              {(recommendationStatus.hotTvShows ?? 'loading') === 'loading'
                 ? Array.from({ length: 8 }).map((_, index) => (
                     <div
                       key={index}
@@ -787,6 +732,7 @@ function HomeClient() {
                     </div>
                   ))}
             </ScrollableRow>
+            <RecommendationMessage status={recommendationStatus.hotTvShows} onRetry={retryRecommendations} />
           </section>
         );
 
@@ -806,7 +752,7 @@ function HomeClient() {
               </Link>
             </div>
             <ScrollableRow>
-              {loading
+              {(recommendationStatus.hotVarietyShows ?? 'loading') === 'loading'
                 ? Array.from({ length: 8 }).map((_, index) => (
                     <div
                       key={index}
@@ -836,6 +782,7 @@ function HomeClient() {
                     </div>
                   ))}
             </ScrollableRow>
+            <RecommendationMessage status={recommendationStatus.hotVarietyShows} onRetry={retryRecommendations} />
           </section>
         );
 

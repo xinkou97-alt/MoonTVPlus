@@ -2,10 +2,11 @@
 
 'use client';
 
-import { AlertCircle, CheckCircle, Eye, EyeOff, Send, User, Lock } from 'lucide-react';
+import { AlertCircle, CheckCircle, Eye, EyeOff, Lock,Send, User } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useState } from 'react';
 
+import { accountPageHref, getReturnPath } from '@/lib/account-navigation';
 import { CURRENT_VERSION } from '@/lib/version';
 import { checkForUpdates, UpdateStatus } from '@/lib/version_check';
 
@@ -96,12 +97,13 @@ function getOIDCProviderIcon(buttonText: string) {
 function LoginPageClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const returnPath = getReturnPath(searchParams.get('redirect'));
   const [password, setPassword] = useState('');
   const [username, setUsername] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [shouldAskUsername, setShouldAskUsername] = useState(false);
-  const [rememberPassword, setRememberPassword] = useState(false);
+  const [rememberUsername, setRememberUsername] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const [turnstileLoaded, setTurnstileLoaded] = useState(false);
@@ -118,19 +120,21 @@ function LoginPageClient() {
   useEffect(() => {
     const errorParam = searchParams.get('error');
     if (errorParam) {
-      setError(decodeURIComponent(errorParam));
+      setError(errorParam);
     }
   }, [searchParams]);
+
+  useEffect(() => {
+    if ((window as any).RUNTIME_CONFIG?.DISABLE_AUTH === true) {
+      router.replace(returnPath || '/');
+    }
+  }, [returnPath, router]);
 
   // 在客户端挂载后设置配置
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const runtimeConfig = (window as any).RUNTIME_CONFIG;
-      if (runtimeConfig?.DISABLE_AUTH === true) {
-        const redirect = searchParams.get('redirect') || '/';
-        router.replace(redirect.startsWith('/') ? redirect : '/');
-        return;
-      }
+      if (runtimeConfig?.DISABLE_AUTH === true) return;
       const storageType = runtimeConfig?.STORAGE_TYPE;
       const shouldAsk = storageType && storageType !== 'localstorage';
       setShouldAskUsername(shouldAsk);
@@ -160,22 +164,26 @@ function LoginPageClient() {
       });
       setTelegramLoginEnabled(Boolean(runtimeConfig?.ENABLE_TELEGRAM_LOGIN));
 
-      // 从localStorage读取记住的密码信息
-      const rememberedCredentials = localStorage.getItem('rememberedCredentials');
-      if (rememberedCredentials) {
-        try {
-          const credentials = JSON.parse(rememberedCredentials);
-          if (credentials.password) {
-            setPassword(credentials.password);
+      try {
+        const legacyCredentials = localStorage.getItem('rememberedCredentials');
+        localStorage.removeItem('rememberedCredentials');
+
+        if (shouldAsk) {
+          let savedUsername = localStorage.getItem('rememberedUsername');
+          if (!savedUsername && legacyCredentials) {
+            const legacyUsername: unknown = JSON.parse(legacyCredentials)?.username;
+            if (typeof legacyUsername === 'string') {
+              savedUsername = legacyUsername;
+              localStorage.setItem('rememberedUsername', legacyUsername);
+            }
           }
-          if (credentials.username && shouldAsk) {
-            setUsername(credentials.username);
+          if (savedUsername) {
+            setUsername(savedUsername);
+            setRememberUsername(true);
           }
-          setRememberPassword(true);
-        } catch (error) {
-          // 清除无效的数据
-          localStorage.removeItem('rememberedCredentials');
         }
+      } catch {
+        // 存储受限时仍允许登录。
       }
     }
   }, []);
@@ -243,21 +251,16 @@ function LoginPageClient() {
       });
 
       if (res.ok) {
-        // 处理记住密码逻辑
-        if (rememberPassword) {
-          const credentials: any = { password };
-          // 如果需要用户名且有用户名，就保存用户名
-          if (shouldAskUsername && username) {
-            credentials.username = username;
+        try {
+          if (shouldAskUsername && rememberUsername) {
+            localStorage.setItem('rememberedUsername', username);
+          } else {
+            localStorage.removeItem('rememberedUsername');
           }
-          localStorage.setItem('rememberedCredentials', JSON.stringify(credentials));
-        } else {
-          // 如果不记住密码，清除已存储的信息
-          localStorage.removeItem('rememberedCredentials');
+        } catch {
+          // 存储受限时仍继续进入影院。
         }
-
-        const redirect = searchParams.get('redirect') || '/';
-        window.location.replace(redirect);
+        window.location.replace(returnPath || '/');
       } else {
         // 登录失败，重置Turnstile
         if (siteConfig?.LoginRequireTurnstile && turnstileWidgetId !== null && (window as any).turnstile) {
@@ -266,7 +269,7 @@ function LoginPageClient() {
         }
 
         if (res.status === 401) {
-          setError('密码错误');
+          setError(shouldAskUsername ? '用户名或密码错误' : '密码错误');
         } else {
           const data = await res.json().catch(() => ({}));
           setError(data.error ?? '服务器错误');
@@ -317,8 +320,7 @@ function LoginPageClient() {
         const statusData = await statusRes.json().catch(() => ({}));
         if (statusData.status === 'confirmed') {
           window.clearInterval(timer);
-          const redirect = searchParams.get('redirect') || '/';
-          window.location.replace(redirect);
+          window.location.replace(returnPath || '/');
         } else if (statusData.status === 'denied') {
           window.clearInterval(timer);
           setTelegramLoginLoading(false);
@@ -341,6 +343,14 @@ function LoginPageClient() {
 
 
 
+  if (!siteConfig) {
+    return (
+      <div role='status' className='flex min-h-screen items-center justify-center text-sm text-gray-500'>
+        正在打开登录页…
+      </div>
+    );
+  }
+
   return (
     <div
       className='relative min-h-screen flex items-center justify-center px-4 overflow-hidden'
@@ -354,7 +364,7 @@ function LoginPageClient() {
       <div className='absolute top-4 right-4'>
         <ThemeToggle />
       </div>
-      <div className='relative z-10 w-full max-w-md rounded-3xl bg-gradient-to-b from-white/90 via-white/70 to-white/40 dark:from-zinc-900/90 dark:via-zinc-900/70 dark:to-zinc-900/40 shadow-2xl p-10 dark:border dark:border-zinc-800'>
+      <div className='relative z-10 w-full max-w-md rounded-3xl bg-gradient-to-b from-white/90 via-white/70 to-white/40 dark:from-zinc-900/90 dark:via-zinc-900/70 dark:to-zinc-900/40 shadow-2xl p-6 sm:p-10 dark:border dark:border-zinc-800'>
         <h1 className='text-green-600 tracking-tight text-center text-3xl font-extrabold mb-8 bg-clip-text drop-shadow-sm'>
           {siteName}
         </h1>
@@ -401,6 +411,7 @@ function LoginPageClient() {
               <button
                 type='button'
                 className='absolute inset-y-0 right-0 flex items-center pr-3 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
+                aria-label={showPassword ? '隐藏密码' : '显示密码'}
                 onClick={() => setShowPassword(!showPassword)}
               >
                 {showPassword ? (
@@ -418,25 +429,20 @@ function LoginPageClient() {
           )}
 
           {error && (
-            <p className='text-sm text-red-600 dark:text-red-400'>{error}</p>
+            <p role='alert' className='text-sm text-red-600 dark:text-red-400'>{error}</p>
           )}
 
-          {/* 记住密码复选框 */}
-          <div className='flex items-center'>
-            <input
-              id='remember-password'
-              type='checkbox'
-              className='h-4 w-4 rounded border-gray-300 text-green-600 focus:ring-green-500 dark:border-gray-600 dark:bg-gray-700'
-              checked={rememberPassword}
-              onChange={(e) => setRememberPassword(e.target.checked)}
-            />
-            <label
-              htmlFor='remember-password'
-              className='ml-2 block text-sm text-gray-700 dark:text-gray-300'
-            >
-              记住密码
+          {shouldAskUsername && (
+            <label className='flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300'>
+              <input
+                type='checkbox'
+                className='h-4 w-4 rounded border-gray-300 text-green-600 focus:ring-green-500 dark:border-gray-600 dark:bg-gray-700'
+                checked={rememberUsername}
+                onChange={(e) => setRememberUsername(e.target.checked)}
+              />
+              记住用户名
             </label>
-          </div>
+          )}
 
           {/* 登录按钮 */}
           <button
@@ -455,7 +461,7 @@ function LoginPageClient() {
             <div className='text-center'>
               <button
                 type='button'
-                onClick={() => router.push('/register')}
+                onClick={() => router.push(accountPageHref('/register', returnPath))}
                 className='text-sm text-green-600 dark:text-green-400 hover:text-green-700 dark:hover:text-green-300 transition-colors'
               >
                 还没有账号？立即注册
@@ -519,7 +525,7 @@ function LoginPageClient() {
 
 export default function LoginPage() {
   return (
-    <Suspense fallback={<div>Loading...</div>}>
+    <Suspense fallback={<div role='status'>正在打开登录页…</div>}>
       <LoginPageClient />
     </Suspense>
   );
