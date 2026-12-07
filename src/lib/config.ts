@@ -368,6 +368,7 @@ async function getInitConfig(
       EnableRegistration: false,
       RequireRegistrationInviteCode: false,
       RegistrationInviteCode: '',
+      RegistrationInviteKeys: [],
       RegistrationRequireTurnstile: false,
       LoginRequireTurnstile: false,
       TurnstileSiteKey: '',
@@ -584,6 +585,7 @@ export function configSelfCheck(adminConfig: AdminConfig): AdminConfig {
       EnableRegistration: false,
       RequireRegistrationInviteCode: false,
       RegistrationInviteCode: '',
+      RegistrationInviteKeys: [],
       RegistrationRequireTurnstile: false,
       LoginRequireTurnstile: false,
       TurnstileSiteKey: '',
@@ -638,6 +640,9 @@ export function configSelfCheck(adminConfig: AdminConfig): AdminConfig {
   }
   if (adminConfig.SiteConfig.RegistrationInviteCode === undefined) {
     adminConfig.SiteConfig.RegistrationInviteCode = '';
+  }
+  if (!Array.isArray(adminConfig.SiteConfig.RegistrationInviteKeys)) {
+    adminConfig.SiteConfig.RegistrationInviteKeys = [];
   }
   if (adminConfig.SiteConfig.RegistrationRequireTurnstile === undefined) {
     adminConfig.SiteConfig.RegistrationRequireTurnstile = false;

@@ -9,6 +9,16 @@ export interface OpenListExtraSource {
   password: string;
 }
 
+export interface RegistrationInviteKeyItem {
+  code: string;
+  note?: string;
+  createdAt: number;
+  createdBy?: string;
+  used?: boolean;
+  usedBy?: string;
+  usedAt?: number;
+}
+
 export interface AdminConfig {
   ConfigSubscribtion: {
     URL: string;
@@ -80,6 +90,7 @@ export interface AdminConfig {
     EnableRegistration?: boolean; // 开启注册
     RequireRegistrationInviteCode?: boolean; // 注册时要求邀请码
     RegistrationInviteCode?: string; // 通用注册邀请码
+    RegistrationInviteKeys?: RegistrationInviteKeyItem[]; // 站长管理的一次性注册秘钥列表（1秘钥仅限1人）
     RegistrationRequireTurnstile?: boolean; // 注册启用Cloudflare Turnstile
     LoginRequireTurnstile?: boolean; // 登录启用Cloudflare Turnstile
     TurnstileSiteKey?: string; // Cloudflare Turnstile Site Key

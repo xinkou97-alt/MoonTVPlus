@@ -117,12 +117,18 @@ function RegisterPageClient() {
       };
       setSiteConfig(config);
 
+      // 若链接携带 ?code=...，自动预填注册秘钥
+      const presetCode = searchParams.get('code');
+      if (presetCode) {
+        setInviteCode(presetCode.trim());
+      }
+
       // 如果未开启注册，重定向到登录页
       if (!config.EnableRegistration) {
         router.replace('/login');
       }
     }
-  }, [router]);
+  }, [router, searchParams]);
 
   // 加载Cloudflare Turnstile脚本
   useEffect(() => {
@@ -172,7 +178,7 @@ function RegisterPageClient() {
     }
 
     if (siteConfig?.RequireRegistrationInviteCode && !inviteCode.trim()) {
-      setError('请输入邀请码');
+      setError('请输入站长提供的专属注册秘钥');
       return;
     }
 
@@ -405,21 +411,24 @@ function RegisterPageClient() {
           {siteConfig?.RequireRegistrationInviteCode && (
             <div>
               <label htmlFor='inviteCode' className='sr-only'>
-                邀请码
+                注册秘钥
               </label>
               <div className='relative'>
                 <div className='absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none'>
-                  <User className='h-5 w-5 text-gray-400 dark:text-gray-500' />
+                  <Lock className='h-5 w-5 text-gray-400 dark:text-gray-500' />
                 </div>
                 <input
                   id='inviteCode'
                   type='text'
                   className='block w-full rounded-lg border-0 py-3 pl-10 pr-4 text-gray-900 dark:text-gray-100 shadow-sm ring-1 ring-white/60 dark:ring-white/20 placeholder:text-gray-500 dark:placeholder:text-gray-400 focus:ring-2 focus:ring-green-500 focus:outline-none sm:text-base bg-white/60 dark:bg-zinc-800/60'
-                  placeholder='输入邀请码'
+                  placeholder='输入站长提供的专属注册秘钥'
                   value={inviteCode}
                   onChange={(e) => setInviteCode(e.target.value)}
                 />
               </div>
+              <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+                每个注册秘钥仅限注册 1 个账号，注册成功后自动失效
+              </p>
             </div>
           )}
 

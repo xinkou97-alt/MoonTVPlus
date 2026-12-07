@@ -444,6 +444,15 @@ interface SiteConfig {
   EnableRegistration?: boolean;
   RequireRegistrationInviteCode?: boolean;
   RegistrationInviteCode?: string;
+  RegistrationInviteKeys?: {
+    code: string;
+    note?: string;
+    createdAt: number;
+    createdBy?: string;
+    used?: boolean;
+    usedBy?: string;
+    usedAt?: number;
+  }[];
   RegistrationRequireTurnstile?: boolean;
   LoginRequireTurnstile?: boolean;
   TurnstileSiteKey?: string;
@@ -13331,17 +13340,35 @@ const SiteConfigComponent = ({
 };
 
 // 注册配置组件
+interface InviteKeyItem {
+  code: string;
+  note?: string;
+  createdAt: number;
+  createdBy?: string;
+  used?: boolean;
+  usedBy?: string;
+  usedAt?: number;
+}
+
 const RegistrationConfigComponent = ({
   config,
   refreshConfig,
+  role,
 }: {
   config: AdminConfig | null;
   refreshConfig: () => Promise<void>;
+  role?: string | null;
 }) => {
   const { alertModal, showAlert, hideAlert } = useAlertModal();
   const { isLoading, withLoading } = useLoadingState();
   const [showEnableRegistrationModal, setShowEnableRegistrationModal] =
     useState(false);
+  const [inviteKeys, setInviteKeys] = useState<InviteKeyItem[]>([]);
+  const [customInviteCode, setCustomInviteCode] = useState('');
+  const [inviteKeyNote, setInviteKeyNote] = useState('');
+  const [inviteKeyCount, setInviteKeyCount] = useState(1);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const isOwner = role === 'owner';
   const [registrationSettings, setRegistrationSettings] = useState<{
     EnableRegistration: boolean;
     RequireRegistrationInviteCode: boolean;
@@ -13408,6 +13435,13 @@ const RegistrationConfigComponent = ({
         OIDCButtonText: config.SiteConfig.OIDCButtonText || '',
         OIDCMinTrustLevel: config.SiteConfig.OIDCMinTrustLevel ?? 0,
       });
+      setInviteKeys(
+        Array.isArray(config.SiteConfig.RegistrationInviteKeys)
+          ? [...config.SiteConfig.RegistrationInviteKeys].sort(
+              (a, b) => (b.createdAt || 0) - (a.createdAt || 0)
+            )
+          : []
+      );
     }
   }, [config]);
 
@@ -13432,19 +13466,80 @@ const RegistrationConfigComponent = ({
     setShowEnableRegistrationModal(false);
   };
 
+  // 生成一次性注册秘钥（仅站长）
+  const handleCreateInviteKeys = async () => {
+    await withLoading('createInviteKeys', async () => {
+      try {
+        const resp = await fetch('/api/admin/invite-keys', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            customCode: customInviteCode.trim() || undefined,
+            note: inviteKeyNote.trim() || undefined,
+            count: customInviteCode.trim() ? 1 : inviteKeyCount,
+            autoEnable: true,
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(data.error || `生成失败: ${resp.status}`);
+        }
+        setInviteKeys(Array.isArray(data.keys) ? data.keys : []);
+        setCustomInviteCode('');
+        setInviteKeyNote('');
+        showSuccess(
+          `已生成 ${Array.isArray(data.created) ? data.created.length : 1} 个一次性秘钥（已自动开启秘钥注册）`,
+          showAlert
+        );
+        await refreshConfig();
+      } catch (err) {
+        showError(err instanceof Error ? err.message : '生成秘钥失败', showAlert);
+        throw err;
+      }
+    });
+  };
+
+  // 删除或清理一次性注册秘钥（仅站长）
+  const handleDeleteInviteKey = async (payload: {
+    code?: string;
+    clearUsed?: boolean;
+  }) => {
+    await withLoading('deleteInviteKey', async () => {
+      try {
+        const resp = await fetch('/api/admin/invite-keys', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(data.error || `删除失败: ${resp.status}`);
+        }
+        setInviteKeys(Array.isArray(data.keys) ? data.keys : []);
+        await refreshConfig();
+      } catch (err) {
+        showError(err instanceof Error ? err.message : '删除秘钥失败', showAlert);
+        throw err;
+      }
+    });
+  };
+
+  const handleCopyText = async (text: string, tag: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedCode(tag);
+      setTimeout(() => setCopiedCode(null), 2000);
+    } catch {
+      showError('复制失败，请手动复制', showAlert);
+    }
+  };
+
   // 保存注册配置
   const handleSave = async () => {
     await withLoading('saveRegistrationConfig', async () => {
       try {
         if (!config) {
           throw new Error('配置未加载');
-        }
-
-        if (
-          registrationSettings.RequireRegistrationInviteCode &&
-          !registrationSettings.RegistrationInviteCode.trim()
-        ) {
-          throw new Error('已开启注册邀请码时，邀请码不能为空');
         }
 
         // 合并站点配置和注册配置
@@ -13571,15 +13666,15 @@ const RegistrationConfigComponent = ({
           </div>
         </details>
 
-        <details className='pt-4 border-t border-gray-200 dark:border-gray-700'>
+        <details open className='pt-4 border-t border-gray-200 dark:border-gray-700'>
           <summary className='text-sm font-semibold text-gray-900 dark:text-gray-100 cursor-pointer'>
-            安全设置
+            安全设置与一次性注册秘钥
           </summary>
           <div className='mt-4 space-y-4'>
             <div>
               <div className='flex items-center justify-between'>
                 <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
-                  要求注册邀请码
+                  要求注册秘钥 / 邀请码
                 </label>
                 <button
                   type='button'
@@ -13629,9 +13724,169 @@ const RegistrationConfigComponent = ({
                 className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-green-500 focus:border-transparent'
               />
               <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
-                仅普通注册生效；开启邀请码注册时不能为空。
+                留空则仅允许使用上方「一次性秘钥」注册（推荐）。若你还没有生成一次性秘钥，也可以填一个通用固定码兜底。
               </p>
             </div>
+
+            {isOwner && (
+              <div className='rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/60 dark:bg-emerald-950/20 p-4 space-y-4'>
+                <div className='flex flex-wrap items-center justify-between gap-2'>
+                  <div>
+                    <h4 className='text-sm font-semibold text-emerald-900 dark:text-emerald-200'>
+                      一次性注册秘钥管理（仅站长可见）
+                    </h4>
+                    <p className='text-xs text-emerald-700 dark:text-emerald-400 mt-0.5'>
+                      每个秘钥仅限注册 1 个人，用完即废；生成时会自动开启「允许注册 + 必须输入秘钥」。
+                    </p>
+                  </div>
+                  {inviteKeys.some((item) => item.used) && (
+                    <button
+                      type='button'
+                      disabled={isLoading('deleteInviteKey')}
+                      onClick={() => handleDeleteInviteKey({ clearUsed: true })}
+                      className='px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700'
+                    >
+                      清理已使用秘钥
+                    </button>
+                  )}
+                </div>
+
+                <div className='grid grid-cols-1 sm:grid-cols-12 gap-2'>
+                  <input
+                    type='text'
+                    placeholder='自定义秘钥（留空则自动生成 KEY-XXXX-XXXX）'
+                    value={customInviteCode}
+                    onChange={(e) => setCustomInviteCode(e.target.value)}
+                    className='sm:col-span-5 px-3 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-green-500 focus:border-transparent'
+                  />
+                  <input
+                    type='text'
+                    placeholder='备注给谁（可选，如：小明）'
+                    value={inviteKeyNote}
+                    onChange={(e) => setInviteKeyNote(e.target.value)}
+                    className='sm:col-span-3 px-3 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-green-500 focus:border-transparent'
+                  />
+                  {!customInviteCode.trim() && (
+                    <select
+                      value={inviteKeyCount}
+                      onChange={(e) => setInviteKeyCount(Number(e.target.value))}
+                      className='sm:col-span-2 px-3 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+                    >
+                      <option value={1}>生成 1 个</option>
+                      <option value={3}>生成 3 个</option>
+                      <option value={5}>生成 5 个</option>
+                    </select>
+                  )}
+                  <button
+                    type='button'
+                    disabled={isLoading('createInviteKeys')}
+                    onClick={handleCreateInviteKeys}
+                    className={`${
+                      customInviteCode.trim() ? 'sm:col-span-4' : 'sm:col-span-2'
+                    } inline-flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium rounded-lg ${
+                      isLoading('createInviteKeys')
+                        ? buttonStyles.disabled
+                        : buttonStyles.primary
+                    }`}
+                  >
+                    <Plus className='w-4 h-4' />
+                    {isLoading('createInviteKeys') ? '生成中...' : '生成秘钥'}
+                  </button>
+                </div>
+
+                {inviteKeys.length === 0 ? (
+                  <p className='text-xs text-gray-500 dark:text-gray-400'>
+                    暂无一次性秘钥，点击上方「生成秘钥」即可发给朋友（每人一个）。
+                  </p>
+                ) : (
+                  <div className='space-y-2 max-h-72 overflow-y-auto pr-1'>
+                    {inviteKeys.map((item) => {
+                      const registerUrl =
+                        typeof window !== 'undefined'
+                          ? `${window.location.origin}/register?code=${encodeURIComponent(item.code)}`
+                          : `/register?code=${encodeURIComponent(item.code)}`;
+                      return (
+                        <div
+                          key={item.code}
+                          className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                            item.used
+                              ? 'border-gray-200 dark:border-gray-700 bg-gray-100/70 dark:bg-gray-800/40 text-gray-500 dark:text-gray-400'
+                              : 'border-emerald-200 dark:border-emerald-800 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
+                          }`}
+                        >
+                          <div className='flex flex-wrap items-center gap-2'>
+                            <span
+                              className={`font-mono font-semibold text-sm ${
+                                item.used ? 'line-through opacity-70' : ''
+                              }`}
+                            >
+                              {item.code}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                                item.used
+                                  ? 'bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-300'
+                                  : 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300'
+                              }`}
+                            >
+                              {item.used
+                                ? `已使用${item.usedBy ? ` · ${item.usedBy}` : ''}`
+                                : '未使用'}
+                            </span>
+                            {item.note && (
+                              <span className='text-gray-500 dark:text-gray-400'>
+                                ({item.note})
+                              </span>
+                            )}
+                          </div>
+                          <div className='flex items-center gap-1.5'>
+                            {!item.used && (
+                              <>
+                                <button
+                                  type='button'
+                                  onClick={() => handleCopyText(item.code, `code:${item.code}`)}
+                                  className='inline-flex items-center gap-1 px-2 py-1 rounded border border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700'
+                                >
+                                  {copiedCode === `code:${item.code}` ? (
+                                    <Check className='w-3.5 h-3.5 text-green-600' />
+                                  ) : (
+                                    <Copy className='w-3.5 h-3.5' />
+                                  )}
+                                  复制秘钥
+                                </button>
+                                <button
+                                  type='button'
+                                  onClick={() =>
+                                    handleCopyText(registerUrl, `link:${item.code}`)
+                                  }
+                                  className='inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-900/30'
+                                >
+                                  {copiedCode === `link:${item.code}` ? (
+                                    <Check className='w-3.5 h-3.5 text-green-600' />
+                                  ) : (
+                                    <Copy className='w-3.5 h-3.5' />
+                                  )}
+                                  复制注册链接
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type='button'
+                              disabled={isLoading('deleteInviteKey')}
+                              onClick={() => handleDeleteInviteKey({ code: item.code })}
+                              className='p-1 rounded text-red-500 hover:bg-red-50 dark:hover:bg-red-900/30'
+                              title='删除此秘钥'
+                            >
+                              <Trash2 className='w-3.5 h-3.5' />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div>
               <div className='flex items-center justify-between'>
@@ -19587,6 +19842,7 @@ function AdminPageClient() {
         <RegistrationConfigComponent
           config={config}
           refreshConfig={fetchConfig}
+          role={role}
         />
       ),
     },
@@ -20028,6 +20284,7 @@ function AdminPageClient() {
             <RegistrationConfigComponent
               config={config}
               refreshConfig={fetchConfig}
+              role={role}
             />
           </CollapsibleTab>
 

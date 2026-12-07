@@ -103,27 +103,26 @@ export async function POST(req: NextRequest) {
     }
 
     if (siteConfig.RequireRegistrationInviteCode) {
-      const expectedInviteCode = (siteConfig.RegistrationInviteCode || '').trim();
-      if (!expectedInviteCode) {
+      if (!inviteCode || !inviteCode.trim()) {
         return NextResponse.json(
-          { error: '服务器未配置邀请码' },
-          { status: 500 }
-        );
-      }
-
-      if (!inviteCode || inviteCode.trim() !== expectedInviteCode) {
-        return NextResponse.json(
-          { error: '邀请码错误' },
+          { error: '请输入站长提供的注册秘钥' },
           { status: 400 }
         );
       }
     }
 
-    // 获取用户名锁，防止并发注册
+    // 获取锁：若启用秘钥校验，先锁定秘钥写锁，再锁定用户名锁（固定锁顺序防并发复用与死锁）
+    let releaseKeyLock: (() => void) | null = null;
     let releaseLock: (() => void) | null = null;
     try {
+      if (siteConfig.RequireRegistrationInviteCode) {
+        releaseKeyLock = await lockManager.acquire('invite-keys:write');
+      }
       releaseLock = await lockManager.acquire(`register:${username}`);
     } catch (error) {
+      if (releaseKeyLock) {
+        releaseKeyLock();
+      }
       return NextResponse.json(
         { error: '服务器繁忙，请稍后重试' },
         { status: 503 }
@@ -131,6 +130,36 @@ export async function POST(req: NextRequest) {
     }
 
     try {
+      let latestConfig = config;
+      let consumedKeyIndex = -1;
+
+      if (siteConfig.RequireRegistrationInviteCode) {
+        latestConfig = await getConfig();
+        const inviteKeys = Array.isArray(latestConfig.SiteConfig.RegistrationInviteKeys)
+          ? latestConfig.SiteConfig.RegistrationInviteKeys
+          : [];
+        const trimmedCode = (inviteCode || '').trim();
+        const foundIndex = inviteKeys.findIndex((item) => item.code === trimmedCode);
+
+        if (foundIndex >= 0) {
+          if (inviteKeys[foundIndex].used) {
+            return NextResponse.json(
+              { error: '该注册秘钥已被使用，每个秘钥仅限注册一个账号' },
+              { status: 400 }
+            );
+          }
+          consumedKeyIndex = foundIndex;
+        } else {
+          const fallbackCode = (latestConfig.SiteConfig.RegistrationInviteCode || '').trim();
+          if (!(inviteKeys.length === 0 && fallbackCode && trimmedCode === fallbackCode)) {
+            return NextResponse.json(
+              { error: '注册秘钥无效或已被使用' },
+              { status: 400 }
+            );
+          }
+        }
+      }
+
       // 检查用户是否已存在（只检查V2存储）
       const userExists = await db.checkUserExistV2(username);
       if (userExists) {
@@ -167,8 +196,18 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // 创建用户
+      // 创建用户（先原子消费一次性秘钥，若创建失败则回滚）
+      let keyConsumed = false;
       try {
+        if (consumedKeyIndex >= 0 && Array.isArray(latestConfig.SiteConfig.RegistrationInviteKeys)) {
+          const targetKey = latestConfig.SiteConfig.RegistrationInviteKeys[consumedKeyIndex];
+          targetKey.used = true;
+          targetKey.usedBy = username;
+          targetKey.usedAt = Date.now();
+          await db.saveAdminConfig(latestConfig);
+          keyConsumed = true;
+        }
+
         // 使用新版本创建用户（带SHA256加密）
         const defaultTags = siteConfig.DefaultUserTags && siteConfig.DefaultUserTags.length > 0
           ? siteConfig.DefaultUserTags
@@ -196,6 +235,13 @@ export async function POST(req: NextRequest) {
         // 注册成功
         return NextResponse.json({ ok: true, message: '注册成功' });
       } catch (err: any) {
+        if (keyConsumed && consumedKeyIndex >= 0 && Array.isArray(latestConfig.SiteConfig.RegistrationInviteKeys)) {
+          const rollbackKey = latestConfig.SiteConfig.RegistrationInviteKeys[consumedKeyIndex];
+          rollbackKey.used = false;
+          delete rollbackKey.usedBy;
+          delete rollbackKey.usedAt;
+          await db.saveAdminConfig(latestConfig).catch(() => {});
+        }
         console.error('创建用户失败', err);
         // 如果是用户已存在的错误，返回409
         if (err.message === '用户已存在') {
@@ -204,9 +250,12 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: '注册失败，请稍后重试' }, { status: 500 });
       }
     } finally {
-      // 释放锁
+      // 释放锁（按加锁逆序释放）
       if (releaseLock) {
         releaseLock();
+      }
+      if (releaseKeyLock) {
+        releaseKeyLock();
       }
     }
   } catch (error) {

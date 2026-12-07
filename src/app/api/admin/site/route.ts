@@ -346,6 +346,11 @@ export async function POST(request: NextRequest) {
       EnableRegistration,
       RequireRegistrationInviteCode,
       RegistrationInviteCode,
+      RegistrationInviteKeys: Array.isArray(
+        adminConfig.SiteConfig.RegistrationInviteKeys
+      )
+        ? adminConfig.SiteConfig.RegistrationInviteKeys
+        : [],
       RegistrationRequireTurnstile,
       LoginRequireTurnstile,
       TurnstileSiteKey,
